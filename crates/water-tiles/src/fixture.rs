@@ -1,5 +1,5 @@
-//! The synthetic world: every coarse kind at every sample of a grid, never
-//! real data.
+//! The synthetic world: every coarse kind at every sample of a grid, and a
+//! small fine world of water on land ([`fine_world`]), never real data.
 //!
 //! Tests of this repository and of the modules built on it, and the timing
 //! of `water-tiler synth`, use it. The world is made of smooth made-up
@@ -14,6 +14,7 @@
 //! is the same on every machine and natively and in WebAssembly.
 
 use crate::coarse::{tide_channel, Kind, Tile, TileKey, CONSTITUENTS, VALID};
+use crate::fine::{self, FineKey, FineTile, Stored};
 use crate::grid::{Grid, TILE_SAMPLES, TILE_SIZE};
 
 /// The most channels any kind has.
@@ -129,6 +130,69 @@ pub fn base_tile(grid: &Grid, kind: &Kind, row: u32, col: u32) -> Tile {
         col,
     };
     Tile::from_values(key, &values).expect("a full tile of in-range values")
+}
+
+/// The level 0 fine tiles of the synthetic fine world's region, `(row,
+/// col)`: latitudes 10 to 11 degrees, longitudes 20 to 21 degrees.
+pub fn fine_region() -> Vec<(u32, u32)> {
+    (316..320)
+        .flat_map(|r| (800..804).map(move |c| (r, c)))
+        .collect()
+}
+
+/// The synthetic fine world at `lat`, `lon` (degrees): inside the region of
+/// [`fine_region`], sea west of 20.2 degrees, three made-up lakes at
+/// different heights (one below sea level), and a river rising eastward
+/// from the coast; land everywhere else. Surface heights are made up.
+pub fn fine_world(lat: f64, lon: f64) -> Stored {
+    if !(10.0..11.0).contains(&lat) || !(20.0..21.0).contains(&lon) {
+        return Stored::default();
+    }
+    if lon < 20.2 {
+        return Stored::OCEAN;
+    }
+    let water = |class: u8, surface: i32| Stored {
+        class,
+        fraction: 255,
+        surface,
+        depth: 0,
+    };
+    let lakes: [(f64, f64, f64, i32); 3] = [
+        (10.5, 20.5, 0.1, 312_500),
+        (10.25, 20.8, 0.05, 1_500_000),
+        (10.8, 20.4, 0.03, -20_000),
+    ];
+    for (la, lo, r, surface) in lakes {
+        let (dy, dx) = (lat - la, lon - lo);
+        if dy * dy + dx * dx < r * r {
+            return water(fine::class::LAKE, surface);
+        }
+    }
+    let axis = 10.1 + 0.1 * (lon - 20.2);
+    let d = lat - axis;
+    if d * d < 0.003 * 0.003 {
+        return water(
+            fine::class::RIVER,
+            (100_000.0 * (lon - 20.2)).floor() as i32,
+        );
+    }
+    Stored::default()
+}
+
+/// The synthetic fine world's level 0 tile `(row, col)` on [`Grid::FINE`].
+pub fn fine_tile(row: u32, col: u32) -> FineTile {
+    let g = Grid::FINE;
+    let n = g.tile_size();
+    let per_degree = f64::from(g.rows()) / 180.0;
+    let mut samples = Vec::with_capacity(fine::FINE_TILE_SAMPLES);
+    for i in 0..n {
+        let lat = 90.0 - (f64::from(row * n + i) + 0.5) / per_degree;
+        for j in 0..n {
+            let lon = -180.0 + (f64::from(col * n + j) + 0.5) / per_degree;
+            samples.push(fine_world(lat, lon));
+        }
+    }
+    FineTile::from_samples(FineKey { level: 0, row, col }, &samples)
 }
 
 #[cfg(test)]

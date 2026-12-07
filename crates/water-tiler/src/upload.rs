@@ -183,10 +183,15 @@ pub fn upload(out: &Path, hub: Hub, progress: bool) -> Result<UploadReport, Uplo
         if done.contains(&e.sha256) {
             report.skipped += 1;
         } else {
-            let key = TileKey::from_id(e.id);
-            Kind::from_id(key.kind)
-                .map_err(|err| UploadError(format!("manifest: id {:#x}: {err}", e.id)))?;
-            let path = tile_path(out, key);
+            let path = match water_tiles::fine::FineKey::from_id(e.id) {
+                Some(fine) => crate::land_water::fine_tile_path(out, fine),
+                None => {
+                    let key = TileKey::from_id(e.id);
+                    Kind::from_id(key.kind)
+                        .map_err(|err| UploadError(format!("manifest: id {:#x}: {err}", e.id)))?;
+                    tile_path(out, key)
+                }
+            };
             let bytes =
                 fs::read(&path).map_err(|err| UploadError(format!("{}: {err}", path.display())))?;
             if bytes.len() as u64 != e.length || sha256(&bytes) != e.sha256 {

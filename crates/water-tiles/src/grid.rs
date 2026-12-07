@@ -103,7 +103,16 @@ impl Grid {
         Grid::with_tile_size(rows, cols, TILE_SIZE)
     }
 
-    const fn with_tile_size(rows: u32, cols: u32, tile: u32) -> Option<Grid> {
+    /// The fine grid of [`crate::fine`]: the terrain compiler's GLO-30 grid,
+    /// 691200 rows by 1382400 columns at 15/16 arcsecond, tiles of
+    /// [`crate::fine::FINE_TILE_SIZE`], eleven levels (0 to 10).
+    pub const FINE: Grid = match Grid::with_tile_size(691_200, 1_382_400, 960) {
+        Some(g) => g,
+        None => panic!("the fine grid is valid"),
+    };
+
+    /// [`Grid::new`] with tiles of `tile` by `tile` samples (1 to 4096).
+    pub const fn with_tile_size(rows: u32, cols: u32, tile: u32) -> Option<Grid> {
         if tile == 0 || tile > 4096 {
             return None;
         }

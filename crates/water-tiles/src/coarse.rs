@@ -611,6 +611,11 @@ impl ChannelRef<'_> {
 
 /// Exactly one zstd frame that yields at most the largest tile's length.
 fn decompress(bytes: &[u8]) -> Result<Vec<u8>, TileError> {
+    decompress_max(bytes, max_raw_len())
+}
+
+/// Exactly one zstd frame that yields at most `max` bytes.
+pub(crate) fn decompress_max(bytes: &[u8], max: usize) -> Result<Vec<u8>, TileError> {
     let frame_len = zstd::zstd_safe::find_frame_compressed_size(bytes).map_err(|e| {
         TileError::Compression(format!(
             "no readable zstd frame ({})",
@@ -627,7 +632,6 @@ fn decompress(bytes: &[u8]) -> Result<Vec<u8>, TileError> {
     let decoder = zstd::stream::read::Decoder::with_buffer(bytes)
         .map_err(invalid)?
         .single_frame();
-    let max = max_raw_len();
     let mut out = Vec::new();
     decoder
         .take(max as u64 + 1)

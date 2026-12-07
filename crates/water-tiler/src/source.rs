@@ -370,7 +370,7 @@ impl Region {
     /// (edges included).
     pub fn touches(&self, grid: &Grid, level: u8, row: u32, col: u32) -> bool {
         let s = 180.0 / f64::from(grid.rows()) * f64::from(1u32 << level);
-        let t = f64::from(TILE_SIZE) * s;
+        let t = f64::from(grid.tile_size()) * s;
         let north = 90.0 - f64::from(row) * t;
         let south = north - t;
         if south > self.lat_max || north < self.lat_min {
