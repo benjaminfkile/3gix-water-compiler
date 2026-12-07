@@ -3,9 +3,11 @@
 //! The source set of `client-compute.md` section 5.3: coarse tiles in the
 //! format of [`water_tiles::coarse`], the manifest of section 5.1
 //! (`manifest.bin`, the core library's encoder) over every kind in the
-//! directory and the fine tiles of [`crate::land_water`] when its
-//! `fine.entries` is there (listed in the summary as kind 0, `fine`), and a `summary.json` with tiles and bytes per kind and level
-//! and the manifest hash.
+//! directory and the fine tiles and fine state map of
+//! [`crate::land_water`] when its `fine.entries` is there (the tiles listed
+//! in the summary as kind 0, `fine`; the state map, of no level, counts
+//! only in the totals), and a `summary.json` with tiles and bytes per kind
+//! and level and the manifest hash.
 //!
 //! # Base level, then the rest
 //!
@@ -511,6 +513,10 @@ pub fn finish(out: &Path, grid: Grid, opts: Options) -> Result<Report, PyramidEr
         }
     }
     for e in entries.values() {
+        // The fine state map is a source tile of no level.
+        if e.id == water_tiles::state::STATE_ID {
+            continue;
+        }
         let key = match FineKey::from_id(e.id) {
             Some(f) => TileKey {
                 kind: 0,

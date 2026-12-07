@@ -3,7 +3,8 @@
 //! (GeoTIFF, `f32` heights and a `u8` water body mask, pixel is point, the
 //! tiepoint at the tile's north west corner, 3600 rows and fewer columns),
 //! with a missing tile that must read as ocean. Compared sample by sample
-//! with an independent computation; the level above against an independent
+//! with an independent computation; a tile is written exactly when it is
+//! neither all dry nor all ocean; the level above against an independent
 //! pyramid; resuming and thread independence.
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ use water_tiler::pyramid::write_tile;
 use water_tiler::source::Region;
 use water_tiles::coarse::{Tile, GEOID};
 use water_tiles::fine::{class, coarsen_tile, FineKey, FineTile, Stored, FINE_TILE_SAMPLES};
+use water_tiles::state::TileState;
 use water_tiles::{Grid, TileKey};
 
 const ROWS: usize = 3600;
@@ -176,6 +178,9 @@ fn region() -> Region {
 /// An independent level 1 sample from four level 0 samples.
 fn naive_coarse(four: [Stored; 4]) -> Stored {
     let fraction = (four.iter().map(|s| f64::from(s.fraction)).sum::<f64>() / 4.0).round() as u8;
+    if fraction == 0 {
+        return Stored::default();
+    }
     let wet: Vec<&Stored> = four.iter().filter(|s| s.class != class::OCEAN).collect();
     let w: f64 = wet.iter().map(|s| f64::from(s.fraction)).sum();
     let mean = |f: &dyn Fn(&Stored) -> f64| {
@@ -219,19 +224,20 @@ fn band_cut_matches_an_independent_computation() {
     let a = tmp("lw-a");
     let b = tmp("lw-b");
     let start = std::time::Instant::now();
-    let wa = cut_band(BAND, &raw, &geoid, &a, Some(&region()), 1).unwrap();
+    let wa = cut_band(&Grid::FINE, BAND, &raw, &geoid, &a, Some(&region()), 1).unwrap();
     let secs = start.elapsed().as_secs_f64();
     let bytes: u64 = wa.entries.iter().map(|e| e.length).sum();
     println!(
         "box cut: {} tiles, {bytes} bytes, {secs:.2} s on one thread",
         wa.entries.len()
     );
-    let wb = cut_band(BAND, &raw, &geoid, &b, Some(&region()), 3).unwrap();
+    let wb = cut_band(&Grid::FINE, BAND, &raw, &geoid, &b, Some(&region()), 3).unwrap();
     assert_eq!(wa, wb);
     assert!(!band_done(&a, BAND));
 
     // Every tile of the box, written or not, against the independent
-    // computation; a tile is written exactly when it has water.
+    // computation; a tile is written exactly when it is neither all dry nor
+    // all ocean.
     let mut decoded: BTreeMap<(u32, u32), FineTile> = BTreeMap::new();
     let (mut seen_lake, mut seen_river, mut seen_ocean, mut seen_land) = (0, 0, 0, 0);
     for row in 123..=125u32 {
@@ -240,9 +246,16 @@ fn band_cut_matches_an_independent_computation() {
             let want: Vec<Stored> = (0..FINE_TILE_SAMPLES as u32)
                 .map(|i| expected(row * 960 + i / 960, col * 960 + i % 960))
                 .collect();
-            let wet = want.iter().any(|s| s.fraction > 0);
+            let state = if want.iter().all(|&s| s == Stored::default()) {
+                TileState::Dry
+            } else if want.iter().all(|&s| s == Stored::OCEAN) {
+                TileState::Ocean
+            } else {
+                TileState::Stored
+            };
+            let wet = state == TileState::Stored;
             assert_eq!(fine_tile_path(&a, key).exists(), wet, "{key}");
-            assert_eq!(wa.level0.contains(&(row, col)), wet);
+            assert!(wa.states.contains(&((row, col), state)), "{key}");
             let got = if wet {
                 let t = read_fine(&a, key).unwrap();
                 assert_eq!(
@@ -250,6 +263,8 @@ fn band_cut_matches_an_independent_computation() {
                     fs::read(fine_tile_path(&b, key)).unwrap()
                 );
                 t
+            } else if state == TileState::Ocean {
+                FineTile::filled(key, Stored::OCEAN)
             } else {
                 FineTile::filled(key, Stored::default())
             };
@@ -314,7 +329,7 @@ fn band_cut_matches_an_independent_computation() {
                 .unwrap()
         })
         .collect();
-    let again = cut_band(BAND, &raw, &geoid, &a, Some(&region()), 2).unwrap();
+    let again = cut_band(&Grid::FINE, BAND, &raw, &geoid, &a, Some(&region()), 2).unwrap();
     assert_eq!(again, wa);
     let after: Vec<_> = wa
         .entries

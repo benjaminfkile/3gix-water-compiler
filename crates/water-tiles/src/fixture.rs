@@ -181,7 +181,13 @@ pub fn fine_world(lat: f64, lon: f64) -> Stored {
 
 /// The synthetic fine world's level 0 tile `(row, col)` on [`Grid::FINE`].
 pub fn fine_tile(row: u32, col: u32) -> FineTile {
-    let g = Grid::FINE;
+    fine_tile_on(&Grid::FINE, row, col)
+}
+
+/// The synthetic fine world's level 0 tile `(row, col)` on `g`, a fine grid
+/// of the same layout as [`Grid::FINE`] (tiles of 960 samples, `rows / 180`
+/// samples per degree).
+pub fn fine_tile_on(g: &Grid, row: u32, col: u32) -> FineTile {
     let n = g.tile_size();
     let per_degree = f64::from(g.rows()) / 180.0;
     let mut samples = Vec::with_capacity(fine::FINE_TILE_SAMPLES);

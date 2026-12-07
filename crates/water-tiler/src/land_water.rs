@@ -8,11 +8,16 @@
 //! rows and a width that shrinks toward the poles), each with a water body
 //! mask (`_WBM`, 0 land, 1 ocean, 2 lake, 3 river), flat in one directory
 //! as `{name}_DEM.tif` and `{name}_WBM.tif`. Tiles exist only where there
-//! is land. It is cut band by band: [`cut_band`] cuts one band of four
-//! degrees of latitude (one row of level 4 tiles), and [`finish`] builds
-//! the levels above 4, the presence map, and the directory's manifest once
-//! every band is done. One download of a band serves both tilers
+//! is land. It is cut band by band: [`cut_band`] cuts the level 0 tiles of
+//! one band of four degrees of latitude (one row of level 4 tiles), and
+//! [`finish`] builds levels 1 to 10, the state map
+//! ([`water_tiles::state`]), and the fine entries once every band is done.
+//! One download of a band serves both tilers
 //! (`scripts/land-water.sh --keep-raw`).
+//!
+//! Every function takes the fine grid it cuts: [`GRID`], or a smaller grid
+//! of the same layout for tests ([`fine_grid`]: tiles of 960 samples,
+//! `rows / 180` samples per degree, bands of `180 / bands` degrees).
 //!
 //! # Values
 //!
@@ -29,14 +34,16 @@
 //! Depth is 0 (not known yet).
 //!
 //! Levels 1 to 10 follow [`water_tiles::fine`] (coarser levels). A tile of
-//! levels 0 to 3 is written only when some sample of it has a fraction
-//! above 0; levels 4 and up are written whole.
+//! levels 0 to 3 is written only when it is neither all dry nor all ocean
+//! (W2a2 brief item 3); levels 4 and up are written whole. A level 0 tile
+//! no raw tile reaches is all ocean and is not computed.
 //!
 //! # Resuming and determinism
 //!
 //! Every tile is a pure function of the raw data and the geoid tiles. A
-//! band writes its tiles, then `fine-bands/{band}.entries` (its manifest
-//! entries and the level 0 tiles it kept), and that file marks it done.
+//! band writes its level 0 tiles, then `fine-bands/{band}.entries` (its
+//! manifest entries and the state of each of its level 0 tiles), and that
+//! file marks it done.
 //! Running a done band again rewrites nothing. A tile file that already
 //! holds the right bytes is not written again. Threads only compute tiles
 //! side by side; results are gathered in a fixed order.
@@ -53,29 +60,56 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
 use water_tiles::coarse::{Tile, GEOID};
 use water_tiles::fine::{
-    class, coarsen_samples, coarsen_tile, FineKey, FineTile, Stored, FINE_LEVELS, FINE_TILE_SAMPLES,
+    class, coarsen_samples, coarsen_tile, uniform_sample, FineKey, FineTile, Stored, FINE_LEVELS,
+    FINE_TILE_SAMPLES, FINE_TILE_SIZE,
 };
-use water_tiles::presence::Presence;
+use water_tiles::state::{StateMap, TileState, STATE_ID};
 use water_tiles::{Grid, TileKey};
 
 use crate::pyramid::{read_tile, write_atomic, PyramidError, TILES_DIR};
 use crate::source::Region;
 
-/// The grid this module cuts.
+/// The grid this module cuts by default: the fine grid.
 pub const GRID: Grid = Grid::FINE;
 
-/// Bands: rows of level 4 tiles, four degrees each, from the north.
+/// Bands of [`GRID`]: rows of level 4 tiles, four degrees each, from the
+/// north.
 pub const BANDS: u32 = 45;
 
-/// The presence map file in the output directory.
-pub const PRESENCE_FILE: &str = "presence-fine.bin";
+/// The state map's file under the output directory.
+pub const STATE_FILE: &str = "tiles/fine/state.3gwm";
 
 /// Every fine tile's manifest entry, written by [`finish`] and read by
 /// [`crate::pyramid::finish`] into the directory's one manifest.
 pub const FINE_ENTRIES_FILE: &str = "fine.entries";
 
-/// Level 0 samples per degree.
-const PER_DEGREE: f64 = 3840.0;
+/// A fine grid of `rows` by `cols` samples of the same layout as [`GRID`],
+/// or `None` unless it is one: tiles of 960 samples, `cols = 2 rows`, a
+/// whole number of level 4 tile rows whose count divides 180 (bands of
+/// whole degrees), and levels up to 4 at least.
+pub fn fine_grid(rows: u32, cols: u32) -> Option<Grid> {
+    let g = Grid::with_tile_size(rows, cols, FINE_TILE_SIZE)?;
+    let ok = g.top_level() >= FINE_LEVELS
+        && rows.is_multiple_of(FINE_TILE_SIZE << FINE_LEVELS)
+        && 180 % bands(&g) == 0;
+    ok.then_some(g)
+}
+
+/// Bands of `grid`: rows of level 4 tiles, from the north.
+pub fn bands(grid: &Grid) -> u32 {
+    grid.tile_rows(FINE_LEVELS)
+}
+
+/// Degrees of latitude in one band of `grid` (and of longitude in one level
+/// 4 tile).
+pub fn band_degrees(grid: &Grid) -> i32 {
+    (180 / bands(grid)) as i32
+}
+
+/// Level 0 samples per degree on `grid`.
+fn per_degree(grid: &Grid) -> f64 {
+    f64::from(grid.rows()) / 180.0
+}
 
 /// Why a band or the finish failed.
 #[derive(Debug)]
@@ -112,11 +146,12 @@ pub fn tile_name(lat: i32, lon: i32) -> String {
     )
 }
 
-/// The south edges (degrees) of the GLO-30 tile rows of band `band`, north
-/// first.
-pub fn band_latitudes(band: u32) -> [i32; 4] {
-    let north = 90 - 4 * band as i32;
-    [north - 1, north - 2, north - 3, north - 4]
+/// The south edges (degrees) of the GLO-30 tile rows of band `band` of
+/// `grid`, north first.
+pub fn band_latitudes(grid: &Grid, band: u32) -> Vec<i32> {
+    let d = band_degrees(grid);
+    let north = 90 - d * band as i32;
+    (1..=d).map(|k| north - k).collect()
 }
 
 /// The path of a fine tile's file under `out`:
@@ -375,28 +410,55 @@ fn level0_sample(pixel: Option<(f32, u8)>, geoid: &Geoid, lat: f64, lon: f64) ->
     }
 }
 
-/// Level 0 tile `(row, col)` (module documentation, values).
-fn level0_tile(sources: &Sources, geoid: &Geoid, row: u32, col: u32) -> FineTile {
+/// Whether a raw tile holds some sample center of level 0 tile `(row,
+/// col)`: when none does, every sample is ocean.
+fn reached(sources: &Sources, grid: &Grid, row: u32, col: u32) -> bool {
+    let (n, pd) = (f64::from(grid.tile_size()), per_degree(grid));
+    let north = 90.0 - (f64::from(row) * n + 0.5) / pd;
+    let south = 90.0 - (f64::from(row) * n + n - 0.5) / pd;
+    let west = -180.0 + (f64::from(col) * n + 0.5) / pd;
+    let east = -180.0 + (f64::from(col) * n + n - 0.5) / pd;
+    (south.floor() as i32..=north.floor() as i32).any(|la| {
+        (west.floor() as i32..=east.floor() as i32).any(|lo| sources.get(la, lo).is_some())
+    })
+}
+
+/// Level 0 tile `(row, col)` of `grid` (module documentation, values).
+fn level0_tile(sources: &Sources, geoid: &Geoid, grid: &Grid, row: u32, col: u32) -> FineTile {
     let key = FineKey { level: 0, row, col };
-    let n = GRID.tile_size();
-    // A level 0 tile spans a quarter degree inside one raw tile.
-    let lat_c = 90.0 - (f64::from(row * n) + f64::from(n) / 2.0) / PER_DEGREE;
-    let lon_c = -180.0 + (f64::from(col * n) + f64::from(n) / 2.0) / PER_DEGREE;
-    if sources
-        .get(lat_c.floor() as i32, lon_c.floor() as i32)
-        .is_none()
-    {
+    if !reached(sources, grid, row, col) {
         return FineTile::filled(key, Stored::OCEAN);
     }
+    let (n, pd) = (grid.tile_size(), per_degree(grid));
     let mut samples = Vec::with_capacity(FINE_TILE_SAMPLES);
     for i in 0..n {
-        let lat = 90.0 - (f64::from(row * n + i) + 0.5) / PER_DEGREE;
+        let lat = 90.0 - (f64::from(row * n + i) + 0.5) / pd;
         for j in 0..n {
-            let lon = -180.0 + (f64::from(col * n + j) + 0.5) / PER_DEGREE;
+            let lon = -180.0 + (f64::from(col * n + j) + 0.5) / pd;
             samples.push(level0_sample(sources.nearest(lat, lon), geoid, lat, lon));
         }
     }
     FineTile::from_samples(key, &samples)
+}
+
+/// The state of level 0 tile `(row, col)` of `grid`, writing the tile when
+/// it is stored (W2a2 brief item 3).
+fn cut_level0(
+    sources: &Sources,
+    geoid: &Geoid,
+    grid: &Grid,
+    out: &Path,
+    row: u32,
+    col: u32,
+) -> Result<(TileState, Option<Entry>), LandWaterError> {
+    if !reached(sources, grid, row, col) {
+        return Ok((TileState::Ocean, None));
+    }
+    let t = level0_tile(sources, geoid, grid, row, col);
+    match t.state() {
+        TileState::Stored => Ok((TileState::Stored, Some(write_fine(out, &t)?))),
+        s => Ok((s, None)),
+    }
 }
 
 /// Encodes and writes one fine tile unless its file already holds these
@@ -423,20 +485,30 @@ pub fn read_fine(out: &Path, key: FineKey) -> Result<FineTile, LandWaterError> {
     FineTile::decode_id(key.id(), &bytes).map_err(|e| err(format!("{}: {e}", path.display())))
 }
 
-/// What a band wrote: manifest entries and the level 0 tiles kept.
+/// What a band wrote: manifest entries and the state of each level 0 tile
+/// it cut.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Written {
     /// Manifest entries of every tile written, in the order written.
     pub entries: Vec<Entry>,
-    /// Level 0 tiles kept, `(row, col)`.
-    pub level0: Vec<(u32, u32)>,
+    /// The state of each level 0 tile cut, `((row, col), state)`, row by
+    /// row.
+    pub states: Vec<((u32, u32), TileState)>,
 }
 
 impl Written {
+    /// Level 0 tiles stored.
+    pub fn stored(&self) -> usize {
+        self.states
+            .iter()
+            .filter(|(_, s)| *s == TileState::Stored)
+            .count()
+    }
+
     fn encode(&self) -> String {
         let mut s = String::new();
-        for &(r, c) in &self.level0 {
-            s.push_str(&format!("water {r} {c}\n"));
+        for &((r, c), st) in &self.states {
+            s.push_str(&format!("state {r} {c} {}\n", st.code()));
         }
         for e in &self.entries {
             s.push_str(&format!(
@@ -459,7 +531,11 @@ impl Written {
                     .ok_or_else(|| err(format!("bad line {line:?}")))
             };
             match f[0] {
-                "water" => w.level0.push((num(1)? as u32, num(2)? as u32)),
+                "state" => {
+                    let st = TileState::from_code(num(3)? as u8)
+                        .ok_or_else(|| err(format!("bad line {line:?}")))?;
+                    w.states.push(((num(1)? as u32, num(2)? as u32), st));
+                }
                 "tile" => {
                     let hex = f.get(2).ok_or_else(|| err(format!("bad line {line:?}")))?;
                     if hex.len() != 2 * DIGEST_LEN {
@@ -493,100 +569,25 @@ fn band_file(out: &Path, band: u32) -> PathBuf {
     out.join("fine-bands").join(format!("{band}.entries"))
 }
 
+/// Writes band `band`'s entries file from `w`, which marks it done.
+pub fn write_band(out: &Path, band: u32, w: &Written) -> Result<(), LandWaterError> {
+    write_atomic(&band_file(out, band), w.encode().as_bytes())?;
+    Ok(())
+}
+
 /// Whether band `band` is done in `out`.
 pub fn band_done(out: &Path, band: u32) -> bool {
     band_file(out, band).exists()
 }
 
-/// Builds tile `key` (level 1 to 4) from the level 0 tiles below it,
-/// writing every tile of levels 0 to 3 that has water and the tile itself
-/// when it is level 4. Level 2 groups compute their 16 level 0 tiles on
-/// `threads` threads.
-fn build(
-    key: FineKey,
-    sources: &Sources,
-    geoid: &Geoid,
-    out: &Path,
-    threads: usize,
-    written: &mut Written,
-) -> Result<FineTile, LandWaterError> {
-    let kids: Vec<FineKey> = (0..4)
-        .map(|k| FineKey {
-            level: key.level - 1,
-            row: 2 * key.row + k / 2,
-            col: 2 * key.col + k % 2,
-        })
-        .collect();
-    let children: Vec<FineTile> = if key.level == 2 {
-        // The 16 level 0 tiles, then the 4 level 1 tiles, side by side.
-        let zeros: Vec<FineKey> = kids
-            .iter()
-            .flat_map(|k1| {
-                (0..4).map(move |k| FineKey {
-                    level: 0,
-                    row: 2 * k1.row + k / 2,
-                    col: 2 * k1.col + k % 2,
-                })
-            })
-            .collect();
-        let tiles0 = parallel(&zeros, threads, |k| {
-            let t = level0_tile(sources, geoid, k.row, k.col);
-            let entry = if t.has_water() {
-                Some(write_fine(out, &t))
-            } else {
-                None
-            };
-            (t, entry)
-        });
-        let mut t0 = Vec::with_capacity(16);
-        for (t, entry) in tiles0 {
-            if let Some(e) = entry {
-                written.entries.push(e?);
-                written.level0.push((t.key.row, t.key.col));
-            }
-            t0.push(t);
-        }
-        let ones = parallel(&[0usize, 1, 2, 3], threads, |&k| {
-            let g = &t0[4 * k..4 * k + 4];
-            let t = coarsen_tile(kids[k], [&g[0], &g[1], &g[2], &g[3]]);
-            let entry = if t.has_water() {
-                Some(write_fine(out, &t))
-            } else {
-                None
-            };
-            (t, entry)
-        });
-        let mut t1 = Vec::with_capacity(4);
-        for (t, entry) in ones {
-            if let Some(e) = entry {
-                written.entries.push(e?);
-            }
-            t1.push(t);
-        }
-        t1
-    } else {
-        let mut v = Vec::with_capacity(4);
-        for &k in &kids {
-            let t = build(k, sources, geoid, out, threads, written)?;
-            if t.has_water() {
-                written.entries.push(write_fine(out, &t)?);
-            }
-            v.push(t);
-        }
-        v
-    };
-    Ok(coarsen_tile(
-        key,
-        [&children[0], &children[1], &children[2], &children[3]],
-    ))
-}
-
-/// Cuts band `band` (0 northernmost, [`BANDS`] in all) into `out` from the
-/// raw GLO-30 tiles in `raw` and the geoid cut in `geoid_dir`, on `threads`
-/// threads (module documentation). With `region`, only the level 0 tiles
-/// touching it are cut and the band is not marked done. Returns what it
-/// wrote.
+/// Cuts the level 0 tiles of band `band` of `grid` (0 northernmost,
+/// [`bands`] in all) into `out` from the raw GLO-30 tiles in `raw` and the
+/// geoid cut in `geoid_dir`, on `threads` threads (module documentation).
+/// Writes only the tiles that are neither all dry nor all ocean. With
+/// `region`, only the level 0 tiles touching it are cut and the band is not
+/// marked done. Returns what it wrote.
 pub fn cut_band(
+    grid: &Grid,
     band: u32,
     raw: &Path,
     geoid_dir: &Path,
@@ -594,10 +595,12 @@ pub fn cut_band(
     region: Option<&Region>,
     threads: usize,
 ) -> Result<Written, LandWaterError> {
-    if band >= BANDS {
-        return Err(err(format!("band {band}: there are {BANDS}")));
+    let nb = bands(grid);
+    if band >= nb {
+        return Err(err(format!("band {band}: there are {nb}")));
     }
-    let lats = band_latitudes(band);
+    let lats = band_latitudes(grid, band);
+    let deg = band_degrees(grid);
     let north = f64::from(lats[0] + 1);
     // A band without raw tiles is all ocean and reads no geoid.
     let any_raw = lats.iter().any(|&lat| {
@@ -607,49 +610,44 @@ pub fn cut_band(
         })
     });
     let geoid = if any_raw {
-        Geoid::load(geoid_dir, north - 4.0, north)?
+        Geoid::load(geoid_dir, north - f64::from(deg), north)?
     } else {
         Geoid::empty()
     };
     let mut sources = Sources::default();
     let mut written = Written::default();
-    for block in 0..GRID.tile_cols(4) {
+    let per = 1u32 << FINE_LEVELS;
+    for block in 0..grid.tile_cols(FINE_LEVELS) {
         if let Some(r) = region {
-            if !r.touches(&GRID, 4, band, block) {
+            if !r.touches(grid, FINE_LEVELS, band, block) {
                 continue;
             }
         }
-        let west = -180 + 4 * block as i32;
+        let west = -180 + deg * block as i32;
         // Only this block's raw tiles and the column east of it (the
         // nearest pixel may lie one past a tile's east edge) are in memory.
-        sources.load_window(raw, &lats, west, west + 4, threads)?;
-        if let Some(r) = region {
-            let keys: Vec<(u32, u32)> = (0..16)
-                .flat_map(|i| (0..16).map(move |j| (band * 16 + i, block * 16 + j)))
-                .filter(|&(row, col)| r.touches(&GRID, 0, row, col))
-                .collect();
-            let tiles = parallel(&keys, threads, |&(row, col)| {
-                let t = level0_tile(&sources, &geoid, row, col);
-                t.has_water().then(|| write_fine(out, &t))
-            });
-            for (&k, e) in keys.iter().zip(tiles) {
-                if let Some(e) = e {
-                    written.entries.push(e?);
-                    written.level0.push(k);
-                }
-            }
-            continue;
+        if any_raw {
+            sources.load_window(raw, &lats, west, west + deg, threads)?;
         }
-        let key4 = FineKey {
-            level: 4,
-            row: band,
-            col: block,
-        };
-        let t4 = build(key4, &sources, &geoid, out, threads, &mut written)?;
-        written.entries.push(write_fine(out, &t4)?);
+        let keys: Vec<(u32, u32)> = (0..per)
+            .flat_map(|i| (0..per).map(move |j| (band * per + i, block * per + j)))
+            .filter(|&(row, col)| region.is_none_or(|r| r.touches(grid, 0, row, col)))
+            .collect();
+        let cut = parallel(&keys, threads, |&(row, col)| {
+            cut_level0(&sources, &geoid, grid, out, row, col)
+        });
+        for (&k, c) in keys.iter().zip(cut) {
+            let (state, entry) = c?;
+            if let Some(e) = entry {
+                written.entries.push(e);
+            }
+            written.states.push((k, state));
+        }
     }
+    // Row by row, as the state map is.
+    written.states.sort_by_key(|&(k, _)| k);
     if region.is_none() {
-        write_atomic(&band_file(out, band), written.encode().as_bytes())?;
+        write_band(out, band, &written)?;
     }
     Ok(written)
 }
@@ -676,44 +674,112 @@ fn parallel<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R +
 /// What [`finish`] produced for the fine tiles.
 #[derive(Clone, Debug)]
 pub struct Finished {
-    /// Fine tiles in all levels.
+    /// Fine tiles in all levels, and the state map.
     pub tiles: u64,
-    /// Bytes of all fine tiles.
+    /// Bytes of all fine tiles and the state map.
     pub bytes: u64,
-    /// Level 0 tiles kept.
-    pub level0: u64,
+    /// Level 0 tiles all dry, all ocean, and stored.
+    pub level0: [u64; 3],
+    /// Bytes of the state map.
+    pub state_bytes: u64,
 }
 
-/// Once every band is done: builds levels 5 to 10 from level 4 (wrapping
-/// past 180 degrees and clamping past the south pole as
-/// [`water_tiles::grid`] says), writes the presence map and
-/// [`FINE_ENTRIES_FILE`]. [`crate::pyramid::finish`] then writes the
-/// directory's manifest and summary over these and any coarse kinds.
-pub fn finish(out: &Path, threads: usize) -> Result<Finished, LandWaterError> {
-    let mut all = Written::default();
-    for band in 0..BANDS {
+/// Fine tile `key` of a pyramid with the state map `map` under `out`: its
+/// uniform value when the map says it is all dry or all ocean, else read.
+fn load_fine(out: &Path, map: &StateMap, key: FineKey) -> Result<FineTile, LandWaterError> {
+    match uniform_sample(map.state_of(key)) {
+        Some(s) => Ok(FineTile::filled(key, s)),
+        None => read_fine(out, key),
+    }
+}
+
+/// Builds and writes tile `key` of levels 1 to 4 from its four children.
+fn build_from_children(out: &Path, map: &StateMap, key: FineKey) -> Result<Entry, LandWaterError> {
+    let kids: Vec<FineKey> = (0..4)
+        .map(|k| FineKey {
+            level: key.level - 1,
+            row: 2 * key.row + k / 2,
+            col: 2 * key.col + k % 2,
+        })
+        .collect();
+    let states: Vec<TileState> = kids.iter().map(|&k| map.state_of(k)).collect();
+    let tile = match uniform_sample(TileState::parent(&states)) {
+        // Four uniform children that agree: the coarser tile is uniform.
+        Some(s) => FineTile::filled(key, coarsen_samples([s; 4])),
+        None => {
+            let c = kids
+                .iter()
+                .map(|&k| load_fine(out, map, k))
+                .collect::<Result<Vec<_>, _>>()?;
+            coarsen_tile(key, [&c[0], &c[1], &c[2], &c[3]])
+        }
+    };
+    write_fine(out, &tile)
+}
+
+/// Once every band of `grid` is done: builds levels 1 to 3 for the stored
+/// tiles (reading uniform children from their state), levels 4 to 10 whole
+/// (wrapping past 180 degrees and clamping past the south pole as
+/// [`water_tiles::grid`] says), writes the state map ([`STATE_FILE`]) and
+/// [`FINE_ENTRIES_FILE`], on `threads` threads. [`crate::pyramid::finish`]
+/// then writes the directory's manifest and summary over these and any
+/// coarse kinds.
+pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandWaterError> {
+    let (rows0, cols0) = (grid.tile_rows(0), grid.tile_cols(0));
+    let mut level0: Vec<Option<TileState>> = vec![None; rows0 as usize * cols0 as usize];
+    let mut all: Vec<Entry> = Vec::new();
+    for band in 0..bands(grid) {
         let text = fs::read_to_string(band_file(out, band))
             .map_err(|e| err(format!("band {band} is not done: {e}")))?;
         let w = Written::decode(&text)?;
-        all.entries.extend(w.entries);
-        all.level0.extend(w.level0);
+        all.extend(w.entries);
+        for ((r, c), s) in w.states {
+            if r >= rows0 || c >= cols0 {
+                return Err(err(format!("band {band}: tile {r} {c} is off the grid")));
+            }
+            level0[r as usize * cols0 as usize + c as usize] = Some(s);
+        }
     }
-    let n = GRID.tile_size();
-    for level in (FINE_LEVELS + 1)..=GRID.top_level() {
+    let level0 = level0
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| {
+            s.ok_or_else(|| {
+                let (r, c) = (i / cols0 as usize, i % cols0 as usize);
+                err(format!("no band gave the state of level 0 tile {r} {c}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let map = StateMap::new(rows0, cols0, level0)
+        .ok_or_else(|| err("the bands do not give a fine grid's level 0"))?;
+
+    // Levels 1 to 4: tile by tile from four whole children.
+    for level in 1..=FINE_LEVELS {
+        let keys: Vec<FineKey> = (0..grid.tile_rows(level))
+            .flat_map(|row| (0..grid.tile_cols(level)).map(move |col| FineKey { level, row, col }))
+            .filter(|&k| map.state_of(k) == TileState::Stored)
+            .collect();
+        for e in parallel(&keys, threads, |&k| build_from_children(out, &map, k)) {
+            all.push(e?);
+        }
+    }
+
+    let n = grid.tile_size();
+    for level in (FINE_LEVELS + 1)..=grid.top_level() {
         let below = level - 1;
         let mut cache: BTreeMap<(u32, u32), FineTile> = BTreeMap::new();
-        for row in 0..GRID.tile_rows(level) {
+        for row in 0..grid.tile_rows(level) {
             let src_rows: BTreeSet<u32> = (row * n..(row + 1) * n)
                 .flat_map(|r| {
                     [
-                        GRID.finer_row(level, r, 0) / n,
-                        GRID.finer_row(level, r, 1) / n,
+                        grid.finer_row(level, r, 0) / n,
+                        grid.finer_row(level, r, 1) / n,
                     ]
                 })
                 .collect();
             cache.retain(|k, _| src_rows.contains(&k.0));
             for &sr in &src_rows {
-                let cols: Vec<u32> = (0..GRID.tile_cols(below))
+                let cols: Vec<u32> = (0..grid.tile_cols(below))
                     .filter(|&sc| !cache.contains_key(&(sr, sc)))
                     .collect();
                 let loaded = parallel(&cols, threads, |&sc| {
@@ -730,15 +796,15 @@ pub fn finish(out: &Path, threads: usize) -> Result<Finished, LandWaterError> {
                     cache.insert((sr, sc), t?);
                 }
             }
-            let cols: Vec<u32> = (0..GRID.tile_cols(level)).collect();
+            let cols: Vec<u32> = (0..grid.tile_cols(level)).collect();
             let made = parallel(&cols, threads, |&col| {
                 let mut s = Vec::with_capacity(FINE_TILE_SAMPLES);
                 for i in 0..n {
                     let r = row * n + i;
-                    let src_r = [GRID.finer_row(level, r, 0), GRID.finer_row(level, r, 1)];
+                    let src_r = [grid.finer_row(level, r, 0), grid.finer_row(level, r, 1)];
                     for j in 0..n {
                         let c = col * n + j;
-                        let src_c = [GRID.finer_col(level, c, 0), GRID.finer_col(level, c, 1)];
+                        let src_c = [grid.finer_col(level, c, 0), grid.finer_col(level, c, 1)];
                         let mut v = [Stored::default(); 4];
                         for (k, value) in v.iter_mut().enumerate() {
                             let (sr, sc) = (src_r[k / 2], src_c[k % 2]);
@@ -754,25 +820,52 @@ pub fn finish(out: &Path, threads: usize) -> Result<Finished, LandWaterError> {
                 )
             });
             for e in made {
-                all.entries.push(e?);
+                all.push(e?);
             }
         }
     }
-    let present: BTreeSet<(u32, u32)> = all.level0.iter().copied().collect();
-    write_presence(out, &present)?;
-    write_entries(out, &all.entries)?;
+    let state = write_state(out, &map)?;
+    let state_bytes = state.length;
+    all.push(state);
+    write_entries(out, &all)?;
     Ok(Finished {
-        tiles: all.entries.len() as u64,
-        bytes: all.entries.iter().map(|e| e.length).sum(),
-        level0: present.len() as u64,
+        tiles: all.len() as u64,
+        bytes: all.iter().map(|e| e.length).sum(),
+        level0: map.level0_counts(),
+        state_bytes,
     })
 }
 
-/// Writes `presence-fine.bin` for the level 0 tiles `present`.
-pub fn write_presence(out: &Path, present: &BTreeSet<(u32, u32)>) -> Result<(), LandWaterError> {
-    let presence = Presence::from_level0(&GRID, present);
-    write_atomic(&out.join(PRESENCE_FILE), &presence.encode())?;
-    Ok(())
+/// Writes the state map `map` as [`STATE_FILE`] (unless the file already
+/// holds these bytes) and returns its manifest entry, id [`STATE_ID`].
+pub fn write_state(out: &Path, map: &StateMap) -> Result<Entry, LandWaterError> {
+    let bytes = map.encode();
+    let hash = sha256(&bytes);
+    let path = out.join(STATE_FILE);
+    if fs::read(&path).map(|e| sha256(&e) != hash).unwrap_or(true) {
+        write_atomic(&path, &bytes)?;
+    }
+    Ok(Entry {
+        id: STATE_ID,
+        sha256: hash,
+        length: bytes.len() as u64,
+    })
+}
+
+/// Reads and decodes the state map under `out`.
+pub fn read_state(out: &Path) -> Result<StateMap, LandWaterError> {
+    let path = out.join(STATE_FILE);
+    let bytes = fs::read(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    StateMap::decode(&bytes).map_err(|e| err(format!("{}: {e}", path.display())))
+}
+
+/// The file of source tile `id` (a fine tile or the state map) under `out`,
+/// or `None` for any other id.
+pub fn fine_source_path(out: &Path, id: u64) -> Option<PathBuf> {
+    if id == STATE_ID {
+        return Some(out.join(STATE_FILE));
+    }
+    FineKey::from_id(id).map(|k| fine_tile_path(out, k))
 }
 
 /// Writes [`FINE_ENTRIES_FILE`], sorted by id.
@@ -781,7 +874,7 @@ pub fn write_entries(out: &Path, entries: &[Entry]) -> Result<(), LandWaterError
     sorted.sort_by_key(|e| e.id);
     let w = Written {
         entries: sorted,
-        level0: Vec::new(),
+        states: Vec::new(),
     };
     write_atomic(&out.join(FINE_ENTRIES_FILE), w.encode().as_bytes())?;
     Ok(())
@@ -814,8 +907,14 @@ mod tests {
     fn names_and_bands() {
         assert_eq!(tile_name(46, 7), "Copernicus_DSM_COG_10_N46_00_E007_00");
         assert_eq!(tile_name(-1, -180), "Copernicus_DSM_COG_10_S01_00_W180_00");
-        assert_eq!(band_latitudes(0), [89, 88, 87, 86]);
-        assert_eq!(band_latitudes(44), [-87, -88, -89, -90]);
-        assert_eq!(GRID.tile_rows(4), BANDS);
+        assert_eq!(band_latitudes(&GRID, 0), [89, 88, 87, 86]);
+        assert_eq!(band_latitudes(&GRID, 44), [-87, -88, -89, -90]);
+        assert_eq!(bands(&GRID), BANDS);
+        assert_eq!(fine_grid(691_200, 1_382_400), Some(GRID));
+        let small = fine_grid(46_080, 92_160).unwrap();
+        assert_eq!((bands(&small), band_degrees(&small)), (3, 60));
+        assert_eq!(band_latitudes(&small, 2).len(), 60);
+        assert!(fine_grid(7_680, 15_360).is_none());
+        assert!(fine_grid(46_080 / 2, 46_080).is_none());
     }
 }

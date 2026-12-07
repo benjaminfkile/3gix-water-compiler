@@ -18,7 +18,7 @@ None of the modules exists yet. What exists today is the coarse tile format, its
 
 ## Crates
 
-- `crates/water-tiles`: the coarse tile container, the fine tiles and their presence map, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
+- `crates/water-tiles`: the coarse tile container, the fine tiles and their state map, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
 - `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, and MODIS-Aqua files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
@@ -59,7 +59,7 @@ The digest in `conformance/tiles-digest.sha256` covers encoding, decoding, sampl
 
 ```text
 water-tiler finish <dir> [--grid ROWSxCOLS] [--threads N]
-water-tiler synth <dir> [--grid ROWSxCOLS] [--threads N]
+water-tiler synth <dir> [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
 water-tiler upload <dir>
 water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
 water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
@@ -97,28 +97,43 @@ One zstd frame (level 9) of:
 | surface | `i32` | height of the top of the water or ice above the WGS84 ellipsoid, millimeters; 0 where fraction is 0 and where class is ocean (the sea's height is coarse kind 2) |
 | depth | `u16` | thickness of the water or ice, steps of 0.05 m, saturating; 0 means not known yet (the GLO-30 cut writes 0) |
 
-Tile id: `(1 << 63) | (level << 48) | (row << 24) | col`, so fine and coarse ids never collide in one manifest. A fine tile exists on levels 0 to 3 only where some sample of it has a fraction above 0; levels 4 to 10 cover the globe. Which fine tiles exist is `presence-fine.bin`, in the terrain compiler's presence map format (`3GTP`, one bit per level 0 tile). A tile that does not exist reads as no water.
+Tile id: `(1 << 63) | (level << 48) | (row << 24) | col`, so fine and coarse ids never collide in one manifest. A fine tile of levels 0 to 3 is stored only when it is neither all dry nor all ocean; levels 4 to 10 are stored whole.
 
-Coarser levels: fraction is the rounded mean of the four fractions below; surface and depth are the fraction-weighted means of the samples below whose class is not ocean (0 when there are none); class is the class with the largest summed fraction below, ties to the lower number. Integer arithmetic, rounding half away from zero.
+#### The state map
 
-Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface and depth bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; class of the nearest of the four samples with a fraction above 0, else 0. A tile the presence map says does not exist reads as zeros; one it says exists and the caller did not supply is an error. `water_tiles::fine::tiles_for_region` lists only tiles that exist, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles too.
+The state map (`water_tiles::state`) says which fine tiles are stored. Two bits per level 0 tile, row by row from the north, west first, four to a byte, least significant bits first:
+
+| State | Meaning |
+|---|---|
+| 0 | all dry: every sample class 0, fraction 0, surface 0, depth 0; not stored |
+| 1 | all ocean: every sample class 1, fraction 255, surface 0, depth 0; not stored |
+| 2 | stored |
+
+A tile of levels 1 to 3 is all dry or all ocean when its four children are and agree, and stored otherwise; the map answers that from level 0 (`StateMap::state(level, row, col)`). Levels 4 to 10 are always stored. Bytes: one zstd frame (level 9) of `"3GWM"`, version `u16` 1, reserved `u16` 0, level 0 tile rows `u32`, level 0 tile columns `u32` (720 and 1440 on the fine grid; fewer on a test grid of the same layout, which the shape gives), then the packed states, unused bits 0.
+
+The map is a source tile: it is written as `tiles/fine/state.3gwm`, listed in the manifest under the id `(1 << 63) | (0xFF << 48)` (`water_tiles::state::STATE_ID`; no fine tile has level 255), and uploaded with the rest. A module lists it among its sources and reads it like a tile; nothing is compiled into a module.
+
+Coarser levels: fraction is the rounded mean of the four fractions below; surface and depth are the fraction-weighted means of the samples below whose class is not ocean (0 when there are none); class is the class with the largest summed fraction below, ties to the lower number. Where the rounded fraction is 0, class, surface, and depth are 0 too. Integer arithmetic, rounding half away from zero.
+
+Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface and depth bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; class of the nearest of the four samples with a fraction above 0, else 0. It takes the state map: a sample in an all dry tile reads class 0, fraction 0; in an all ocean tile class 1, fraction 255, surface 0, depth 0; in a stored tile the caller must have supplied the tile (an error otherwise). `water_tiles::fine::tiles_for_region` lists the state map's id first, then only stored tiles, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles and the state map too.
 
 ### Cutting the fine tiles
 
 ```text
-water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--threads N]
+water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
 water-tiler land-water-done BAND OUT
-water-tiler land-water-finish OUT [--threads N]
+water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--threads N]
 sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw]
 ```
 
-- `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. The band writes `fine-bands/{band}.entries` last, which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
+- `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. A level 0 tile is written only when it is neither all dry nor all ocean; a place with no raw tile is all ocean and writes nothing, so a band without raw tiles writes no tile. The band writes `fine-bands/{band}.entries` last (its tiles' manifest entries and the state of each of its level 0 tiles), which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
 - `land-water-done` exits 0 when a band is done and 1 otherwise.
-- `land-water-finish` builds levels 5 to 10, `presence-fine.bin`, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present. `finish` and `upload` include the fine tiles whenever `fine.entries` is there.
+- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`), the state map, and every coarse kind present. `finish` and `upload` include the fine tiles and the state map whenever `fine.entries` is there.
+- `--grid ROWSxCOLS` on the fine commands names a smaller fine grid of the same layout (tiles of 960 samples, `rows / 180` samples per degree, a whole number of level 4 tile rows whose count divides 180), for tests; for example `46080x92160`, three bands of 60 degrees.
 - `scripts/land-water.sh` downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
-- `synth` also writes the synthetic fine world's level 0 tiles (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river), their presence map, and `fine.entries`.
+- `synth` also builds the synthetic fine world (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river) as a whole fine pyramid: its stored level 0 tiles, each band's states, then the fine finish with its state map. `--fine-grid ROWSxCOLS` names a smaller fine grid of the same layout.
 
-Output layout: `<dir>/tiles/fine/{level}/{row}/{col}.3gwf`. The output is the same on any thread count, and a band resumes: a tile on disk with the right hash is not rewritten.
+Output layout: `<dir>/tiles/fine/{level}/{row}/{col}.3gwf` and `<dir>/tiles/fine/state.3gwm`. The output is the same on any thread count, and a band resumes: a tile on disk with the right hash is not rewritten.
 
 ### Cutting the datasets
 

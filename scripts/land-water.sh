@@ -4,7 +4,7 @@
 # that band's raw Copernicus GLO-30 tiles (DEM and water body mask) from the
 # public open data bucket, cuts them with water-tiler land-water-band, and
 # deletes them before the next band, so the raw set never sits on disk whole.
-# Then builds the levels above 4, the presence map, and the manifest
+# Then builds the levels above 0, the state map, and the manifest
 # (land-water-finish). The raw names and layout are the terrain compiler's
 # (its scripts/glo30.sh), so one download of a band serves both tilers.
 #

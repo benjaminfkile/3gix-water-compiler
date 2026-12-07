@@ -183,8 +183,8 @@ pub fn upload(out: &Path, hub: Hub, progress: bool) -> Result<UploadReport, Uplo
         if done.contains(&e.sha256) {
             report.skipped += 1;
         } else {
-            let path = match water_tiles::fine::FineKey::from_id(e.id) {
-                Some(fine) => crate::land_water::fine_tile_path(out, fine),
+            let path = match crate::land_water::fine_source_path(out, e.id) {
+                Some(path) => path,
                 None => {
                     let key = TileKey::from_id(e.id);
                     Kind::from_id(key.kind)

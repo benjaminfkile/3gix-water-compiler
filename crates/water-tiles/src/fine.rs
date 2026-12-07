@@ -29,13 +29,15 @@
 //! | surface | `i32` | height of the top of the water or ice above the WGS84 ellipsoid, millimeters; 0 where fraction is 0 and where class is ocean |
 //! | depth | `u16` | thickness of the water or ice, steps of 0.05 m, saturating; 0 means not known |
 //!
-//! # Ids and presence
+//! # Ids and states
 //!
 //! A fine tile's id is `(1 << 63) | (level << 48) | (row << 24) | col`
 //! ([`FineKey::id`]), so fine and coarse ids never collide in one manifest.
-//! A fine tile exists on levels 0 to [`FINE_LEVELS`]` - 1` only where some
-//! sample of it has a fraction above 0; levels [`FINE_LEVELS`] and up cover
-//! the globe. [`crate::presence`] says which fine tiles exist.
+//! A fine tile of levels 0 to [`FINE_LEVELS`]` - 1` is stored only when it
+//! is neither all dry nor all ocean; levels [`FINE_LEVELS`] and up are
+//! stored whole. The state map ([`crate::state`], id
+//! [`crate::state::STATE_ID`]) says which tiles are stored and what the
+//! others hold.
 //!
 //! # Coarser levels
 //!
@@ -44,8 +46,9 @@
 //! rounded mean of the four fractions; surface and depth are the
 //! fraction-weighted means of the four whose class is not ocean (0 when
 //! there are none); class is the class with the largest summed fraction,
-//! ties to the lower number. Integer arithmetic, rounding half away from
-//! zero.
+//! ties to the lower number. Where the rounded fraction is 0, class,
+//! surface, and depth are 0 too. Integer arithmetic, rounding half away
+//! from zero.
 //!
 //! # Sampling
 //!
@@ -56,7 +59,7 @@ use core::fmt;
 
 use crate::coarse::{decompress_max, TileError, TileKey, MAX_INDEX, ZSTD_LEVEL};
 use crate::grid::Grid;
-use crate::presence::Presence;
+use crate::state::{StateMap, TileState, STATE_ID};
 
 /// The four magic bytes of a fine tile: `3GWF` in ASCII.
 pub const MAGIC: [u8; 4] = *b"3GWF";
@@ -244,6 +247,25 @@ impl FineTile {
         self.fraction.iter().any(|&f| f > 0)
     }
 
+    /// The tile's state ([`crate::state`]): [`TileState::Dry`] when every
+    /// sample is `Stored::default()`, [`TileState::Ocean`] when every sample
+    /// is [`Stored::OCEAN`], else [`TileState::Stored`].
+    pub fn state(&self) -> TileState {
+        let all = |s: Stored| {
+            self.class.iter().all(|&v| v == s.class)
+                && self.fraction.iter().all(|&v| v == s.fraction)
+                && self.surface.iter().all(|&v| v == s.surface)
+                && self.depth.iter().all(|&v| v == s.depth)
+        };
+        if all(Stored::default()) {
+            TileState::Dry
+        } else if all(Stored::OCEAN) {
+            TileState::Ocean
+        } else {
+            TileState::Stored
+        }
+    }
+
     /// The bytes before compression (module documentation).
     pub fn raw_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(RAW_LEN);
@@ -347,6 +369,9 @@ fn div_round(num: i64, den: i64) -> i64 {
 pub fn coarsen_samples(four: [Stored; 4]) -> Stored {
     let fsum: u32 = four.iter().map(|s| u32::from(s.fraction)).sum();
     let fraction = ((fsum + 2) / 4) as u8;
+    if fraction == 0 {
+        return Stored::default();
+    }
     let mut by_class = [0u32; class::COUNT];
     let (mut den, mut surf, mut depth) = (0i64, 0i64, 0i64);
     for s in &four {
@@ -433,26 +458,40 @@ pub struct FineSample {
     pub depth: f64,
 }
 
-/// The stored sample at lattice index `(r, c)` of `level`, after wrapping
-/// and clamping: zeros where the presence map says the tile does not exist,
-/// an error where it exists and was not supplied.
+/// The value every sample of a tile in state `s` has, or `None` for a
+/// stored tile.
+pub fn uniform_sample(s: TileState) -> Option<Stored> {
+    match s {
+        TileState::Dry => Some(Stored::default()),
+        TileState::Ocean => Some(Stored::OCEAN),
+        TileState::Stored => None,
+    }
+}
+
+/// The stored sample at lattice index `(r, c)` of `level` of the state
+/// map's grid, after wrapping and clamping: the uniform value in an all dry
+/// or all ocean tile, the supplied tile's sample in a stored one, an error
+/// where a stored tile was not supplied.
 pub fn stored_at<S: FineSource + ?Sized>(
     tiles: &S,
-    presence: &Presence,
+    states: &StateMap,
     level: u8,
     r: i64,
     c: i64,
 ) -> Result<Stored, TileError> {
-    let (key, index) = GRID.locate(
+    let grid = states.grid();
+    let (key, index) = grid.locate(
         0,
         level,
-        GRID.lattice_row(level, r),
-        GRID.lattice_col(level, c),
+        grid.lattice_row(level, r),
+        grid.lattice_col(level, c),
     );
     let key = FineKey::from_grid_key(key);
+    if let Some(s) = uniform_sample(states.state_of(key)) {
+        return Ok(s);
+    }
     match tiles.fine(key.id()) {
         Some(t) => Ok(t.get(index)),
-        None if !presence.contains(key) => Ok(Stored::default()),
         None => Err(TileError::Missing(key.id())),
     }
 }
@@ -461,15 +500,18 @@ pub fn stored_at<S: FineSource + ?Sized>(
 /// (W2a brief item 3): fraction bilinear over the four nearest sample
 /// centers; surface and depth bilinear weighted by fraction over the
 /// samples that are not ocean (0 when there are none); class of the
-/// nearest of the four with a fraction above 0, else 0.
+/// nearest of the four with a fraction above 0, else 0. On the grid of
+/// `states` (W2a2 brief item 2): a sample in an all dry or all ocean tile
+/// reads its uniform value, one in a stored tile reads the tile the caller
+/// supplied (an error if it did not).
 pub fn sample<S: FineSource + ?Sized>(
     level: u8,
     lat: f64,
     lon: f64,
     tiles: &S,
-    presence: &Presence,
+    states: &StateMap,
 ) -> Result<FineSample, TileError> {
-    let p = GRID.position(level, lat, lon);
+    let p = states.grid().position(level, lat, lon);
     let (fy, fx) = (p.y.floor(), p.x.floor());
     let (ty, tx) = (p.y - fy, p.x - fx);
     let (r0, c0) = (fy as i64, fx as i64);
@@ -479,7 +521,7 @@ pub fn sample<S: FineSource + ?Sized>(
     let mut nearest: Option<(f64, u8)> = None;
     for (i, &y) in wy.iter().enumerate() {
         for (j, &x) in wx.iter().enumerate() {
-            let s = stored_at(tiles, presence, level, r0 + i as i64, c0 + j as i64)?;
+            let s = stored_at(tiles, states, level, r0 + i as i64, c0 + j as i64)?;
             let f = f64::from(s.fraction) / 255.0;
             let w = y * x;
             fraction += w * f;
@@ -511,26 +553,30 @@ pub fn sample<S: FineSource + ?Sized>(
     })
 }
 
-/// The ids of every fine tile on `level` that [`sample`] may read anywhere
-/// in the box from `lat_min` to `lat_max` and `lon_min` to `lon_max`
-/// (radians) and that exists by `presence`, ascending and unique. A tile
-/// that does not exist reads as zeros, so nothing is listed for it.
+/// The sources [`sample`] may read anywhere on `level` in the box from
+/// `lat_min` to `lat_max` and `lon_min` to `lon_max` (radians), on the grid
+/// of `states`: the state map's id ([`STATE_ID`]) first, then the ids of
+/// the stored fine tiles, ascending and unique. A tile that is all dry or
+/// all ocean is read from the map, so it is not listed.
 pub fn tiles_for_region(
-    presence: &Presence,
+    states: &StateMap,
     level: u8,
     lat_min: f64,
     lat_max: f64,
     lon_min: f64,
     lon_max: f64,
 ) -> Vec<u64> {
-    let mut ids: Vec<u64> = GRID
+    let mut ids: Vec<u64> = states
+        .grid()
         .tiles_for_region(0, level, lat_min, lat_max, lon_min, lon_max)
         .into_iter()
         .map(|id| FineKey::from_grid_key(TileKey::from_id(id)))
-        .filter(|&k| presence.contains(k))
+        .filter(|&k| states.state_of(k) == TileState::Stored)
         .map(|k| k.id())
         .collect();
     ids.sort_unstable();
+    ids.dedup();
+    ids.insert(0, STATE_ID);
     ids
 }
 
@@ -638,13 +684,18 @@ mod tests {
         assert_eq!((t.class, t.fraction, t.surface), (2, 5, 5));
         let n = coarsen_samples([s(2, 1, -1, 0), s(2, 1, -2, 0), s(0, 0, 0, 0), s(0, 0, 0, 0)]);
         assert_eq!(n.surface, -2);
+        // A rounded fraction of 0 is dry: class, surface, and depth 0.
+        let d = coarsen_samples([s(2, 1, 900, 3), s(0, 0, 0, 0), s(0, 0, 0, 0), s(0, 0, 0, 0)]);
+        assert_eq!(d, Stored::default());
         let z = coarsen_samples([Stored::default(); 4]);
         assert_eq!(z, Stored::default());
     }
 
     /// A level 0 tile at (300, 700): columns below 400 lake at 312.5 m,
-    /// 400 to 599 land, 600 and up ocean.
-    fn shore() -> (std::collections::BTreeMap<u64, FineTile>, Presence, FineKey) {
+    /// 400 to 599 land, 600 and up ocean. The state map has it stored, the
+    /// tile west of it all dry, the tile east of it all ocean, and the rest
+    /// all dry.
+    fn shore() -> (std::collections::BTreeMap<u64, FineTile>, StateMap, FineKey) {
         let key = FineKey {
             level: 0,
             row: 300,
@@ -663,8 +714,12 @@ mod tests {
             })
             .collect();
         let t = FineTile::from_samples(key, &samples);
-        let p = Presence::from_level0(&GRID, &[(300, 700)].into_iter().collect());
-        (std::collections::BTreeMap::from([(t.id(), t)]), p, key)
+        let (rows, cols) = (GRID.tile_rows(0), GRID.tile_cols(0));
+        let mut states = vec![TileState::Dry; rows as usize * cols as usize];
+        states[300 * cols as usize + 700] = TileState::Stored;
+        states[300 * cols as usize + 701] = TileState::Ocean;
+        let m = StateMap::new(rows, cols, states).unwrap();
+        (std::collections::BTreeMap::from([(t.id(), t)]), m, key)
     }
 
     fn at(r: f64, c: f64) -> (f64, f64) {
@@ -707,25 +762,78 @@ mod tests {
     }
 
     #[test]
-    fn missing_tiles_follow_the_presence_map() {
-        let (tiles, p, key) = shore();
-        // A tile the map says does not exist reads as no water.
+    fn edges_with_uniform_tiles() {
+        let (tiles, m, _) = shore();
+        let r = 300.0 * 960.0 + 100.0;
+        // Between the stored tile's last ocean sample and the all ocean
+        // tile's first: all ocean, the surface 0.
+        let (lat, lon) = at(r, 701.0 * 960.0 - 0.5);
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
+        assert_eq!((s.fraction, s.class, s.surface), (1.0, class::OCEAN, 0.0));
+        // Inside the all ocean tile.
+        let (lat, lon) = at(r, 701.0 * 960.0 + 3.25);
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
+        assert_eq!((s.fraction, s.class, s.surface), (1.0, class::OCEAN, 0.0));
+        // Between the all dry tile's last sample and the stored tile's
+        // first, a lake sample: half wet, the lake's height kept.
+        let (lat, lon) = at(r, 700.0 * 960.0 - 0.5);
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
+        assert!((s.fraction - 0.5).abs() < 1e-9, "{s:?}");
+        assert_eq!(s.class, class::LAKE);
+        assert!((s.surface - 312.5).abs() < 1e-9);
+        assert!((s.depth - 2.0).abs() < 1e-9);
+        // A quarter of the way: a quarter wet.
+        let (lat, lon) = at(r, 700.0 * 960.0 - 0.75);
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
+        assert!((s.fraction - 0.25).abs() < 1e-9);
+        assert!((s.surface - 312.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn missing_tiles_follow_the_state_map() {
+        let (tiles, m, key) = shore();
+        // An all dry tile reads as no water without being supplied.
         let (lat, lon) = at(10.0 * 960.0, 10.0 * 960.0);
-        let s = sample(0, lat, lon, &tiles, &p).unwrap();
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
         assert_eq!(s.fraction, 0.0);
-        // One it says exists and the caller did not supply is an error.
+        // A stored tile the caller did not supply is an error.
         let empty = std::collections::BTreeMap::new();
         let (lat, lon) = at(300.0 * 960.0 + 5.0, 700.0 * 960.0 + 5.0);
         assert_eq!(
-            sample(0, lat, lon, &empty, &p),
+            sample(0, lat, lon, &empty, &m),
             Err(TileError::Missing(key.id()))
         );
-        // Levels 4 and up always exist.
-        assert!(sample(4, lat, lon, &empty, &p).is_err());
-        // Region listing names only existing tiles.
+        // Levels 4 and up are always stored.
+        assert!(sample(4, lat, lon, &empty, &m).is_err());
+        // Region listing names the state map, then only stored tiles.
         let d = 1e-6;
-        let ids = tiles_for_region(&p, 0, lat - d, lat + d, lon - d, lon + d);
-        assert_eq!(ids, vec![key.id()]);
+        let ids = tiles_for_region(&m, 0, lat - d, lat + d, lon - d, lon + d);
+        assert_eq!(ids, vec![STATE_ID, key.id()]);
+        let (lat, lon) = at(300.0 * 960.0 + 5.0, 701.0 * 960.0 + 5.0);
+        let ids = tiles_for_region(&m, 0, lat - d, lat + d, lon - d, lon + d);
+        assert_eq!(ids, vec![STATE_ID]);
+        let ids = tiles_for_region(&m, 1, lat - d, lat + d, lon - d, lon + d);
+        assert_eq!(ids.len(), 2);
         assert_eq!(level_for(GRID.spacing(3) * 1.5), 3);
+    }
+
+    #[test]
+    fn tile_states() {
+        let key = FineKey {
+            level: 0,
+            row: 1,
+            col: 2,
+        };
+        assert_eq!(
+            FineTile::filled(key, Stored::default()).state(),
+            TileState::Dry
+        );
+        assert_eq!(
+            FineTile::filled(key, Stored::OCEAN).state(),
+            TileState::Ocean
+        );
+        let mut t = FineTile::filled(key, Stored::OCEAN);
+        t.depth[7] = 1;
+        assert_eq!(t.state(), TileState::Stored);
     }
 }

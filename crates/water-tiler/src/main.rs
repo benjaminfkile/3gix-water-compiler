@@ -3,26 +3,29 @@
 //!
 //! ```text
 //! water-tiler finish <dir> [--grid ROWSxCOLS] [--threads N]
-//! water-tiler synth <dir> [--grid ROWSxCOLS] [--threads N]
+//! water-tiler synth <dir> [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
 //! water-tiler upload <dir>
 //! water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
 //! water-tiler sea-surface FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--threads N]
+//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 //! water-tiler land-water-done BAND OUT
-//! water-tiler land-water-finish OUT [--threads N]
+//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--threads N]
 //! ```
 //!
 //! `land-water-band` cuts one band of four degrees of latitude of the fine
 //! tiles ([`water_tiler::land_water`]) from the raw GLO-30 tiles in
 //! `RAW_DIR` and the geoid cut in `GEOID_DIR`; with `--box` only the level
-//! 0 tiles touching the box, and the band is not marked done.
+//! 0 tiles touching the box, and the band is not marked done. It writes a
+//! level 0 tile only when it is neither all dry nor all ocean.
 //! `land-water-done` exits 0 when a band is done, 1 otherwise.
-//! `land-water-finish` builds the fine levels above 4, `presence-fine.bin`,
-//! then runs `finish` on the directory so one manifest lists the fine tiles
-//! and every coarse kind present.
+//! `land-water-finish` builds the fine levels 1 to 10 and the state map
+//! (`tiles/fine/state.3gwm`), then runs `finish` on the directory so one
+//! manifest lists the fine tiles, the state map, and every coarse kind
+//! present. On the fine commands `--grid` names a smaller fine grid of the
+//! same layout ([`water_tiler::land_water::fine_grid`]), for tests.
 //!
 //! `geoid`, `sea-surface`, `tides`, and `optics` read a measured dataset
 //! (the modules [`water_tiler::geoid`], [`water_tiler::sea_surface`],
@@ -35,7 +38,9 @@
 //! `finish` builds, for every kind whose base level tiles are in `<dir>`,
 //! the levels above its base level, then `manifest.bin` and
 //! `summary.json`. `synth` writes the base level tiles of the synthetic
-//! world for every kind, then runs `finish`. Both use the 43200 by 86400
+//! world for every kind, then runs `finish`; before that it builds the
+//! synthetic fine world's whole fine pyramid and state map on the fine grid,
+//! or the smaller fine grid `--fine-grid` names. Both use the 43200 by 86400
 //! grid unless `--grid` names a smaller one of the same layout. `upload`
 //! reads `GX_HUB_URL` and `GX_API_KEY` from the environment.
 
@@ -55,16 +60,16 @@ use water_tiles::Kind;
 
 const USAGE: &str = "usage:
   water-tiler finish <dir> [--grid ROWSxCOLS] [--threads N]
-  water-tiler synth <dir> [--grid ROWSxCOLS] [--threads N]
+  water-tiler synth <dir> [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
   water-tiler upload <dir>
   water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
   water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--threads N]
+  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
   water-tiler land-water-done BAND OUT
-  water-tiler land-water-finish OUT [--threads N]";
+  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--threads N]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -87,10 +92,11 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("synth") => {
-            let (dir, grid, opts) = parse(&args[1..])?;
+            let (rest, fine_grid, _) = parse_fine(&args[1..], "--fine-grid")?;
+            let (dir, grid, opts) = parse(&rest)?;
             let start = Instant::now();
-            let fine = synth_fine(&dir, opts.threads).map_err(|e| e.to_string())?;
-            println!("synth: {fine} fine level 0 tiles");
+            let f = synth_fine(&dir, &fine_grid, opts.threads).map_err(|e| e.to_string())?;
+            print_fine("synth", &f, start);
             let (r, written, skipped) = synth(&dir, grid, opts).map_err(|e| e.to_string())?;
             println!("synth: base levels: {written} tiles written, {skipped} already present");
             print_report("synth", &r, start);
@@ -124,16 +130,14 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         Some("land-water-finish") => {
-            let (dir, _, opts) = parse(&args[1..])?;
+            let (positional, grid, opts) = parse_fine(&args[1..], "--grid")?;
+            let [dir] = &positional[..] else {
+                return Err(USAGE.into());
+            };
+            let dir = PathBuf::from(dir);
             let start = Instant::now();
-            let f = land_water::finish(&dir, opts.threads).map_err(|e| e.to_string())?;
-            println!(
-                "land-water-finish: {} fine tiles, {} level 0, {} bytes, {:.2} s",
-                f.tiles,
-                f.level0,
-                f.bytes,
-                start.elapsed().as_secs_f64()
-            );
+            let f = land_water::finish(&dir, &grid, opts.threads).map_err(|e| e.to_string())?;
+            print_fine("land-water-finish", &f, start);
             let r = finish(&dir, Grid::WATER, opts).map_err(|e| e.to_string())?;
             print_report("land-water-finish", &r, start);
             Ok(())
@@ -155,20 +159,28 @@ fn land_water_band(args: &[String]) -> Result<(), String> {
             rest.push(a.clone());
         }
     }
-    let (positional, _, opts) = parse_many(&rest)?;
+    let (positional, grid, opts) = parse_fine(&rest, "--grid")?;
     let [band, raw, geoid, out] = &positional[..] else {
         return Err(USAGE.into());
     };
-    let band = band.to_string_lossy();
     let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
+    let (raw, geoid, out) = (PathBuf::from(raw), PathBuf::from(geoid), PathBuf::from(out));
     let start = Instant::now();
-    let w = land_water::cut_band(band, raw, geoid, out, region.as_ref(), opts.threads)
-        .map_err(|e| e.to_string())?;
+    let w = land_water::cut_band(
+        &grid,
+        band,
+        &raw,
+        &geoid,
+        &out,
+        region.as_ref(),
+        opts.threads,
+    )
+    .map_err(|e| e.to_string())?;
     let bytes: u64 = w.entries.iter().map(|e| e.length).sum();
     println!(
-        "land-water-band {band}: {} tiles, {} level 0 with water, {bytes} bytes, {:.2} s",
+        "land-water-band {band}: {} level 0 tiles cut, {} tiles written, {bytes} bytes, {:.2} s",
+        w.states.len(),
         w.entries.len(),
-        w.level0.len(),
         start.elapsed().as_secs_f64()
     );
     Ok(())
@@ -267,6 +279,54 @@ fn print_report(what: &str, r: &Report, start: Instant) {
         start.elapsed().as_secs_f64()
     );
     println!("manifest {}", to_hex(&r.manifest_hash));
+}
+
+fn print_fine(what: &str, f: &land_water::Finished, start: Instant) {
+    println!(
+        "{what}: {} fine source tiles (the state map among them), {} bytes (state map {}); level 0: {} all dry, {} all ocean, {} stored; {:.2} s",
+        f.tiles,
+        f.bytes,
+        f.state_bytes,
+        f.level0[0],
+        f.level0[1],
+        f.level0[2],
+        start.elapsed().as_secs_f64()
+    );
+}
+
+/// Takes `flag ROWSxCOLS` (a fine grid: `--grid` on the fine commands,
+/// `--fine-grid` on `synth`) and, for the fine commands, `--threads N` out
+/// of `args`; returns the other arguments, the fine grid
+/// ([`land_water::GRID`] unless named), and the options. For `synth`,
+/// `--grid` and `--threads` are left for [`parse`].
+fn parse_fine(args: &[String], flag: &str) -> Result<(Vec<String>, Grid, Options), String> {
+    let synth = flag == "--fine-grid";
+    let mut rest = Vec::new();
+    let mut grid = land_water::GRID;
+    let mut threads = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            let v = it.next().ok_or(USAGE)?;
+            let (r, c) = v.split_once('x').ok_or_else(|| format!("{flag}: {v}"))?;
+            let parse = |s: &str| s.parse::<u32>().map_err(|_| format!("{flag}: {v}"));
+            grid = land_water::fine_grid(parse(r)?, parse(c)?)
+                .ok_or_else(|| format!("{flag}: {v} is not a fine grid"))?;
+        } else if a == "--threads" && !synth {
+            let v = it.next().ok_or(USAGE)?;
+            threads = Some(v.parse().map_err(|_| format!("--threads: {v}"))?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let mut opts = Options {
+        progress: true,
+        ..Options::default()
+    };
+    if let Some(t) = threads {
+        opts.threads = t;
+    }
+    Ok((rest, grid, opts))
 }
 
 fn parse(args: &[String]) -> Result<(PathBuf, Grid, Options), String> {
