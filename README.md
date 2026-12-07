@@ -14,12 +14,12 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
 
-None of the modules exists yet. What exists today is the coarse tile format and its pyramid builder.
+None of the modules exists yet. What exists today is the coarse tile format, its pyramid builder, and the readers that cut the four coarse datasets into it.
 
 ## Crates
 
 - `crates/water-tiles`: the coarse tile container, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
-- `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload.
+- `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, and MODIS-Aqua files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
 ## The grid
@@ -61,6 +61,11 @@ The digest in `conformance/tiles-digest.sha256` covers encoding, decoding, sampl
 water-tiler finish <dir> [--grid ROWSxCOLS] [--threads N]
 water-tiler synth <dir> [--grid ROWSxCOLS] [--threads N]
 water-tiler upload <dir>
+water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
+water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 ```
 
 - `finish`: for every kind whose base level tiles are in `<dir>`, builds the levels above its base level, then `manifest.bin` (the core manifest format, tile id to the SHA-256 of its bytes) and `summary.json` (tiles and bytes per kind and level, the manifest hash).
@@ -69,11 +74,45 @@ water-tiler upload <dir>
 
 Output layout: `<dir>/tiles/{kind name}/{level}/{row}/{col}.3gwc`, `<dir>/manifest.bin`, `<dir>/summary.json`. The output is the same on any thread count, and a run resumes: a tile on disk with the right hash is not rewritten.
 
+### Cutting the datasets
+
+`geoid`, `sea-surface`, `tides`, and `optics` each read one dataset from local disk and write the base level tiles of its kind into `OUT`. Nothing is downloaded. With `--box` (degrees, longitudes either -180 to 180 or 0 to 360) only the base level tiles touching the box are written; `finish` builds the rest of a pyramid once its whole base level is there. A cut is deterministic and resumes as `finish` does. Each reader checks dimensions, types, the first and last coordinates, and the attributes named below before it cuts, and fails with the reason.
+
+Resampling: every tile sample takes the source bilinearly interpolated in the source grid at the sample's center (sources wrap in longitude; rows past a source's first or last row repeat it), rounded half away from zero to the channel's step and saturated to its range. For tides and water optics every source point without a value first takes the values of the nearest point that has one (great circle distance, ties to the lower row of the file, then the lower column), and the valid channel is 255 where all four points of the bilinear stencil had values, 0 otherwise.
+
+| Command | Kind | Expects | Published by |
+|---|---|---|---|
+| `geoid FILE OUT` | 1 | the EGM2008 2.5 arcminute grid of geoid heights, WGS84, tide free, little-endian, `Und_min2.5x2.5_egm2008_isw=82_WGS84_TideFree_SE` (149,368,328 bytes): 4321 Fortran records of 8640 `f32` between `i32` markers of 34560, row 0 at +90 degrees, column 0 at longitude 0, values at the grid points | NGA, the EGM2008 pages of its Office of Geomatics |
+| `sea-surface FILE OUT` | 2 | `DTU21MSS_1min_WGS84.nc`: `lat` 10800 (`f64`, ascending), `lon` 21600 (`f64`, 0 to 360), cell centered; `mean_sea_surf_sol2` `i32` with `scale_factor` 0.0001, meters above the ellipsoid; global attributes `semi_major_axis` 6378137.0 and `inverse_flattening` 298.257223563 required | DTU Space, https://doi.org/10.11583/DTU.19383221.v2 |
+| `tides DIR OUT` | 3 | `DIR/<C>_ocean_eot20.nc` for all 17 constituents `2N2, J1, K1, K2, M2, M4, MF, MM, N2, O1, P1, Q1, S1, S2, SA, SSA, T2`: `lat` 1441 (-90 first), `lon` 2881 (0 to 360, the last column ignored), `real` and `imag` in centimeters at the grid points; a point is missing where both are exactly 0 | https://doi.org/10.17882/79489 |
+| `optics DIR OUT` | 4 | `AQUA_MODIS.<dates>.L3m.CU.<suite>.<product>.4km.nc`, one for each of `chlor_a`, `Kd_490`, `Rrs_667` (band 0), `Rrs_547` (band 1), `Rrs_443` (band 2): `lat` 4320 (north first), `lon` 8640 (-179.97917 first), 1/24 degree, cell centered; `chlor_a` `f32` mg/m^3, `Kd_490` `i16` with `scale_factor` 0.0002, each `Rrs_*` `i16` with `scale_factor` 0.000002 and `add_offset` 0.05; fill -32767 everywhere, a cell missing when any product is fill; a negative reflectance is stored as 0 | NASA Ocean Biology Processing Group (Earthdata login), https://doi.org/10.5067/AQUA/MODIS/L3M/CHL/2022.0 and https://doi.org/10.5067/AQUA/MODIS/L3M/KD/2022.0 |
+
+### Verifying a cut
+
+`sample OUT KIND LAT LON` prints every channel of a kind (by its directory name) in SI units at one point, bilinear on its base level, from the tiles in `OUT`; for `tides` it also prints each constituent's amplitude and phase. Cut a box around each point below and compare. The tiles resample the source, so expect agreement to about the resampling of the two grids, not to the last digit.
+
+| Kind | Point | Source value |
+|---|---|---|
+| `geoid` | 37 N, 241 E (`37 -119`) | -26.151 m |
+| `geoid` | the +90 row | 14.8985 m |
+| `sea-surface` | 0 N, 0 E | 17.418 m |
+| `sea-surface` | 2.49 N, 78.74 E | -102.29 m |
+| `tides` | M2 at 0 N, 180 E | 55.44 cm at 139.24 degrees |
+| `tides` | M2 at 40 N, 30 W | 41.04 cm at 61.80 degrees |
+| `water-optics` | 25 S, 120 W | chlorophyll 0.0166 mg/m^3 (1.66e-8 kg/m^3), attenuation 0.0202 per meter, `Rrs_443` (channel 4) 0.01503 per steradian |
+
+For example:
+
+```text
+water-tiler geoid Und_min2.5x2.5_egm2008_isw=82_WGS84_TideFree_SE out --box 36,38,-120,-118
+water-tiler sample out geoid 37 -119
+```
+
 `sh scripts/ci.sh` runs format, clippy, the zstd pin check, the WebAssembly builds, the Node determinism check, the tests, and the dash check, and prints `ci: ok`.
 
 ## Data, licences, credits
 
-The coarse kinds will be cut from these datasets (`plan.md`, data, licences, credits). No data is in this repository.
+The coarse kinds are cut from these datasets (`plan.md`, data, licences, credits). No data is in this repository.
 
 | Kind | Data | Licence | Credit or condition |
 |---|---|---|---|
