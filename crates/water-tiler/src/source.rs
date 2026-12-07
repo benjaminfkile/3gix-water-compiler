@@ -523,11 +523,20 @@ pub(crate) mod nc {
         Ok(())
     }
 
-    /// The numeric attribute `name` of `loc` as `f64`.
+    /// The numeric attribute `name` of `loc` as `f64`. NetCDF writes a
+    /// numeric attribute as an array of one element, plain HDF5 as a scalar;
+    /// both are read. An attribute of any other shape is an error.
     pub fn attr(loc: &hdf5::Location, name: &str) -> Result<f64, SourceError> {
-        loc.attr(name)
-            .and_then(|a| a.read_scalar::<f64>())
-            .map_err(|e| SourceError(format!("attribute {name}: {e}")))
+        let fail = |e: String| SourceError(format!("attribute {name}: {e}"));
+        let a = loc.attr(name).map_err(|e| fail(e.to_string()))?;
+        if a.ndim() == 0 {
+            return a.read_scalar::<f64>().map_err(|e| fail(e.to_string()));
+        }
+        let v = a.read_raw::<f64>().map_err(|e| fail(e.to_string()))?;
+        match v.as_slice() {
+            [x] => Ok(*x),
+            _ => Err(fail(format!("{} values, expected one", v.len()))),
+        }
     }
 
     /// Requires the numeric attribute `name` of `loc` to be `want`.
