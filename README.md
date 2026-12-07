@@ -14,12 +14,13 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
 
-None of the modules exists yet. What exists today is the coarse tile format, its pyramid builder, the readers that cut the four coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30.
+The `water` module exists for the sea (height, tides, colour) and for water on land at its mean level with constant material (below, the water module); lake depth, streams, the yearly level, `ice`, and `waves` come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the four coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30.
 
 ## Crates
 
 - `crates/water-tiles`: the coarse tile container, the fine tiles and their state map, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
 - `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, and MODIS-Aqua files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
+- `crates/water-module`: the module of layer `water` (library `water_module`: the WebAssembly module and what the CLI and tests link) and the `water-module` command.
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
 ## The grid
@@ -122,13 +123,13 @@ Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest 
 ```text
 water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
 water-tiler land-water-done BAND OUT
-water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--threads N]
+water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
 sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw]
 ```
 
 - `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. A level 0 tile is written only when it is neither all dry nor all ocean; a place with no raw tile is all ocean and writes nothing, so a band without raw tiles writes no tile. The band writes `fine-bands/{band}.entries` last (its tiles' manifest entries and the state of each of its level 0 tiles), which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
 - `land-water-done` exits 0 when a band is done and 1 otherwise.
-- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`), the state map, and every coarse kind present. `finish` and `upload` include the fine tiles and the state map whenever `fine.entries` is there.
+- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`), the state map, and every coarse kind present. `finish` and `upload` include the fine tiles and the state map whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
 - `--grid ROWSxCOLS` on the fine commands names a smaller fine grid of the same layout (tiles of 960 samples, `rows / 180` samples per degree, a whole number of level 4 tile rows whose count divides 180), for tests; for example `46080x92160`, three bands of 60 degrees.
 - `scripts/land-water.sh` downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
 - `synth` also builds the synthetic fine world (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river) as a whole fine pyramid: its stored level 0 tiles, each band's states, then the fine finish with its state map. `--fine-grid ROWSxCOLS` names a smaller fine grid of the same layout.
@@ -169,7 +170,80 @@ water-tiler geoid Und_min2.5x2.5_egm2008_isw=82_WGS84_TideFree_SE out --box 36,3
 water-tiler sample out geoid 37 -119
 ```
 
-`sh scripts/ci.sh` runs format, clippy, the zstd pin check, the WebAssembly builds, the Node determinism check, the tests, and the dash check, and prints `ci: ok`.
+`sh scripts/ci.sh` runs format, clippy, the zstd pin check, the WebAssembly builds, the module build, the Node determinism check, the core module determinism harness over `conformance/module` (natively and under Node), the tests, and the dash check, and prints `ci: ok`.
+
+## The water module
+
+`crates/water-module` builds `target/module/water.wasm` (`sh scripts/build-module.sh`, which prints its size and SHA-256): a module of ABI v2 (`client-compute.md` section 4.1) with no imports, for a sheet layer (`client-compute.md` section 2.2, `matter-format.md` section 13). `sh scripts/publish.sh MANIFEST_SHA256` uploads it and puts layer `water` with this config (hub address and keys from the environment only):
+
+```json
+{"module": "<hash>", "sourceManifest": "<manifest>", "attachment": [4], "sheet": true,
+ "exclusive": false, "maxDepth": {"4": 21}, "spanSeconds": 0, "usesOrigin": false,
+ "inputs": [{"layer": "system", "frames": [4]}]}
+```
+
+The frame is `GX_FRAME_ID` (default 4). The module reads that frame's record from its one frames slot and fills the frame the record names. A surface key of that frame gets a sheet tile or the empty sheet tile; a surface key of another frame the empty sheet tile; a cell key the empty section; `registry` the empty registry; a frame key the empty record. An empty record, or a number of records other than one, is a module failure with the reason.
+
+### What each value is
+
+Every vertex of the tile's `67 x 67` top grid (the border ring included) is placed on the WGS84 ellipsoid as the terrain and biome modules place it, and the fine tiles are sampled there (`water_tiles::fine::sample` over the state map) at the fine level for the tile's vertex spacing; the parent values use the parent's even vertices and the parent's levels.
+
+| Value | Where it comes from |
+|---|---|
+| presence | `round(255 f)` of the sampled water fraction (fine tiles, Copernicus GLO-30 water body mask); a tile with no water at any vertex is the empty sheet tile |
+| top, ocean vertex | mean sea surface above the ellipsoid, coarse kind 2 (DTU21), bilinear |
+| top, lake or river vertex | the fine sample's surface (GLO-30 elevation of the water plus the EGM2008 geoid) |
+| top, dry vertex | the top of the nearest wet vertex of the grid (grid distance, ties to the lower row then the lower column), so the top stays level across a shore and the sheet ends where the ground rises through it |
+| state, density, refractive index | fluid; 1025 kg/m^3 and 1.34 when most wet vertices are ocean, else 1000 kg/m^3 and 1.333 |
+| albedo, ocean | `pi` times the remote sensing reflectance of the band, coarse kind 4 (MODIS-Aqua), clamped to 0 and 1 |
+| clarity, ocean | the code (`matter-format.md` 13.3) of `k = k_w + m (K - K_w490)`, clamped below at `k_w`, with `K` the sampled Kd490 (coarse kind 4) |
+| albedo and extinction, lake and river | 0.02, 0.05, 0.04 and 0.6, 0.25, 0.3 per meter (bands long to short): placeholders until fresh water has measured optics |
+| roughness | 0.02 |
+| radiating temperature | 288 K everywhere |
+| rhythms | the 16 tidal constituents below, terms from coarse kind 3 (EOT20) at the vertices `(8p, 8q)` and the parent's at `(16p, 16q)`; a stored vertex that is not ocean takes the terms of the nearest one that is; a tile with no ocean vertex has none |
+
+A dry vertex takes the material of its nearest wet vertex too.
+
+### Optics constants
+
+Austin, R. W. and Petzold, T. J. (1986), "Spectral dependence of the diffuse attenuation coefficient of light in ocean waters", Optical Engineering 25(3): `K(l) = m(l) (K(490) - K_w(490)) + K_w(l)`. Bands at their centers:
+
+| Band | `m` (Austin and Petzold 1986) | `k_w`, per meter (Smith and Baker 1981, `a + b/2`) |
+|---|---|---|
+| 650 nm | 0.30 | 0.350 |
+| 550 nm | 0.46 | 0.0648 |
+| 450 nm | 1.19 | 0.0170 |
+
+`K_w490` = 0.0166 per meter (Smith and Baker 1981, `a + b/2`). These nine numbers are to be checked against the published tables in session.
+
+### Tides
+
+The rhythms are the EOT20 constituents except `S1`, in ascending rate (degrees per hour, converted to radians per second): `SA` 0.0410686, `SSA` 0.0821373, `MM` 0.5443747, `MF` 1.0980331, `Q1` 13.3986609, `O1` 13.9430356, `P1` 14.9589314, `K1` 15.0410686, `J1` 15.5854433, `2N2` 27.8953548, `N2` 28.4397295, `M2` 28.9841042, `T2` 29.9589333, `S2` 30.0, `K2` 30.0821373, `M4` 57.9682084.
+
+A sheet's time counts from the Unix epoch. With `R` and `Q` the in-phase and quadrature parts at a place and `V` the equilibrium argument at 1970-01-01 00:00 UTC, the height is `R cos(w t + V) + Q sin(w t + V)`, stored as `a = R cos V + Q sin V`, `b = Q cos V - R sin V`. `V` comes from the mean longitudes at `T = -0.3` Julian centuries from J2000: `s = 218.3164477 + 481267.88123421 T`, `h = 280.4664567 + 36000.76982779 T`, `p = 83.3532465 + 4069.0137287 T`, `p1 = 282.94 + 1.7192 T` (degrees); `SA` `h`, `SSA` `2h`, `MM` `s - p`, `MF` `2s`, `Q1` `h - 3s + p - 90`, `O1` `h - 2s - 90`, `P1` `-h - 90`, `K1` `h + 90`, `J1` `h + s - p + 90`, `2N2` `2h - 4s + 2p`, `N2` `2h - 3s + p`, `M2` `2h - 2s`, `T2` `-h + p1`, `S2` `0`, `K2` `2h`, `M4` `4h - 4s`. Cosine and sine come from the core library's deterministic math.
+
+### Known limits
+
+- No nodal corrections: the amplitudes of the lunar terms vary by a few percent, the diurnal ones by more, over 18.6 years.
+- The radiating temperature is a constant 288 K until a later task has measured temperatures.
+- Fresh water optics are placeholders.
+- A river mouth may step by the difference between the geoid and the mean sea surface: rivers stand on the geoid, the sea on the mean sea surface.
+- `gx_sources` is not passed the state map (`client-compute.md` section 4.1 passes it the request and the frame records only), so it lists the state map and every fine tile of the tile's region, stored or not. The hub's worker treats an id the manifest does not list as a module failure (section 5.2), so over all dry or all ocean fine tiles the module as it stands fails in the worker; see the summary of task W5 for the choices. `gx_compile` reads the state map and needs only the stored tiles. The CLI with `--tiles DIR` lists only the stored ones.
+- `gx_sources` cannot know that a tile has no water before it reads the tiles, so a dry tile lists the coarse tiles too.
+
+### Command
+
+```text
+water-module sources KEY
+water-module describe KEY (--fixture | --tiles DIR)
+water-module compile KEY (--fixture | --tiles DIR) --out FILE
+water-module tile LAT_DEG LON_DEG LEVEL
+water-module tide LAT_DEG LON_DEG UNIX_SECONDS (--fixture | --tiles DIR)
+water-module bench RUNS KEY... (--fixture | --tiles DIR)
+water-module conformance DIR
+```
+
+`--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids: the grids are the directory's state map's, the coarse grid 1/16 as fine). `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `conformance DIR` writes the vectors of `conformance/module` (13 cases listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## Data, licences, credits
 

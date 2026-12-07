@@ -12,7 +12,7 @@
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 //! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 //! water-tiler land-water-done BAND OUT
-//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--threads N]
+//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
 //! ```
 //!
 //! `land-water-band` cuts one band of four degrees of latitude of the fine
@@ -24,8 +24,11 @@
 //! `land-water-finish` builds the fine levels 1 to 10 and the state map
 //! (`tiles/fine/state.3gwm`), then runs `finish` on the directory so one
 //! manifest lists the fine tiles, the state map, and every coarse kind
-//! present. On the fine commands `--grid` names a smaller fine grid of the
-//! same layout ([`water_tiler::land_water::fine_grid`]), for tests.
+//! present. On `land-water-band` `--grid` names a smaller fine grid of the
+//! same layout ([`water_tiler::land_water::fine_grid`]), for tests;
+//! `land-water-finish` takes the options of `synth`: `--fine-grid` for the
+//! fine grid and `--grid` for the coarse one, so it finishes a directory
+//! `synth` made on small grids.
 //!
 //! `geoid`, `sea-surface`, `tides`, and `optics` read a measured dataset
 //! (the modules [`water_tiler::geoid`], [`water_tiler::sea_surface`],
@@ -69,7 +72,7 @@ const USAGE: &str = "usage:
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
   water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
   water-tiler land-water-done BAND OUT
-  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--threads N]";
+  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -130,15 +133,15 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         Some("land-water-finish") => {
-            let (positional, grid, opts) = parse_fine(&args[1..], "--grid")?;
-            let [dir] = &positional[..] else {
-                return Err(USAGE.into());
-            };
-            let dir = PathBuf::from(dir);
+            // The same grid options as synth: --fine-grid for the fine
+            // pyramid, --grid for the coarse pyramids finished with it.
+            let (rest, fine_grid, _) = parse_fine(&args[1..], "--fine-grid")?;
+            let (dir, grid, opts) = parse(&rest)?;
             let start = Instant::now();
-            let f = land_water::finish(&dir, &grid, opts.threads).map_err(|e| e.to_string())?;
+            let f =
+                land_water::finish(&dir, &fine_grid, opts.threads).map_err(|e| e.to_string())?;
             print_fine("land-water-finish", &f, start);
-            let r = finish(&dir, Grid::WATER, opts).map_err(|e| e.to_string())?;
+            let r = finish(&dir, grid, opts).map_err(|e| e.to_string())?;
             print_report("land-water-finish", &r, start);
             Ok(())
         }

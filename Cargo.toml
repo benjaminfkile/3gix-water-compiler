@@ -1,18 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/water-tiles", "crates/water-tiler", "tools/tiles-wasm-check"]
+members = ["crates/water-tiles", "crates/water-tiler", "crates/water-module", "tools/tiles-wasm-check"]
 
 [workspace.package]
 edition = "2021"
 publish = false
 
 [workspace.dependencies]
-# Pinned by revision, the one the biome compiler pins. Without default
+# Pinned by revision, the one the hub pins (native/GX_CORE_REV). Without default
 # features: the library's own C ABI and wasm-bindgen exports would bring
 # imports into a module (core docs/modules.md).
-gx-core = { git = "https://github.com/benjaminfkile/3gix-core", rev = "d35bec7d14bc5c50fd46127c8114ec9d200fa7cf", default-features = false }
+gx-core = { git = "https://github.com/benjaminfkile/3gix-core", rev = "57e030f00d3aad406c17cd02c6ffbd11687af8ba", default-features = false }
 # The module ABI guest kit (core docs/modules.md), from the same revision.
-gx-module-guest = { git = "https://github.com/benjaminfkile/3gix-core", rev = "d35bec7d14bc5c50fd46127c8114ec9d200fa7cf" }
+gx-module-guest = { git = "https://github.com/benjaminfkile/3gix-core", rev = "57e030f00d3aad406c17cd02c6ffbd11687af8ba" }
 # The same pin as gx-core (core docs/determinism.md): the compressed tile
 # bytes depend on the zstd crate, its bundled C library, and the level.
 zstd = "=0.14.0"
