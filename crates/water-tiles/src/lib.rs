@@ -17,8 +17,8 @@
 //! - [`fine`]: the fine tiles (`3GWF`, version 1) on the terrain
 //!   compiler's GLO-30 grid: where water is on land and how high it stands,
 //!   their ids, coarser levels, and sampling (W2a brief items 1 to 3).
-//! - [`presence`]: which fine tiles exist, in the terrain compiler's
-//!   presence map format.
+//! - [`state`]: the state map (`3GWM`, version 1): which fine tiles are
+//!   stored and which are all dry or all ocean (W2a2 brief item 1).
 //! - [`sample`]: bilinear sampling of one channel over a level, across tile
 //!   edges, from tiles the caller supplies.
 //! - [`fixture`]: the synthetic world tests and timing use.
@@ -40,8 +40,8 @@ pub mod coarse;
 pub mod fine;
 pub mod fixture;
 pub mod grid;
-pub mod presence;
 pub mod sample;
+pub mod state;
 
 pub use coarse::{Kind, Tile, TileError, TileKey, KINDS};
 pub use grid::{Grid, Position};
