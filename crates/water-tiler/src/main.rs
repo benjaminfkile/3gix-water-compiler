@@ -10,7 +10,19 @@
 //! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
+//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--threads N]
+//! water-tiler land-water-done BAND OUT
+//! water-tiler land-water-finish OUT [--threads N]
 //! ```
+//!
+//! `land-water-band` cuts one band of four degrees of latitude of the fine
+//! tiles ([`water_tiler::land_water`]) from the raw GLO-30 tiles in
+//! `RAW_DIR` and the geoid cut in `GEOID_DIR`; with `--box` only the level
+//! 0 tiles touching the box, and the band is not marked done.
+//! `land-water-done` exits 0 when a band is done, 1 otherwise.
+//! `land-water-finish` builds the fine levels above 4, `presence-fine.bin`,
+//! then runs `finish` on the directory so one manifest lists the fine tiles
+//! and every coarse kind present.
 //!
 //! `geoid`, `sea-surface`, `tides`, and `optics` read a measured dataset
 //! (the modules [`water_tiler::geoid`], [`water_tiler::sea_surface`],
@@ -34,9 +46,9 @@ use std::time::Instant;
 use gx_core::sha256::to_hex;
 use water_tiler::pyramid::{finish, Options, Report};
 use water_tiler::source::{cut, Region, SourceGrid};
-use water_tiler::synth::synth;
+use water_tiler::synth::{synth, synth_fine};
 use water_tiler::upload::{upload, Hub};
-use water_tiler::{geoid, optics, sea_surface, tides};
+use water_tiler::{geoid, land_water, optics, sea_surface, tides};
 use water_tiles::coarse::{CONSTITUENTS, GEOID, SEA_SURFACE, TIDES, WATER_OPTICS};
 use water_tiles::Grid;
 use water_tiles::Kind;
@@ -49,7 +61,10 @@ const USAGE: &str = "usage:
   water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
-  water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]";
+  water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
+  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--threads N]
+  water-tiler land-water-done BAND OUT
+  water-tiler land-water-finish OUT [--threads N]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,6 +89,8 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("synth") => {
             let (dir, grid, opts) = parse(&args[1..])?;
             let start = Instant::now();
+            let fine = synth_fine(&dir, opts.threads).map_err(|e| e.to_string())?;
+            println!("synth: {fine} fine level 0 tiles");
             let (r, written, skipped) = synth(&dir, grid, opts).map_err(|e| e.to_string())?;
             println!("synth: base levels: {written} tiles written, {skipped} already present");
             print_report("synth", &r, start);
@@ -94,8 +111,67 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some(cmd @ ("geoid" | "sea-surface" | "tides" | "optics")) => cut_command(cmd, &args[1..]),
         Some("sample") => sample_command(&args[1..]),
+        Some("land-water-band") => land_water_band(&args[1..]),
+        Some("land-water-done") => {
+            let [band, out] = &args[1..] else {
+                return Err(USAGE.into());
+            };
+            let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
+            if land_water::band_done(&PathBuf::from(out), band) {
+                Ok(())
+            } else {
+                std::process::exit(1)
+            }
+        }
+        Some("land-water-finish") => {
+            let (dir, _, opts) = parse(&args[1..])?;
+            let start = Instant::now();
+            let f = land_water::finish(&dir, opts.threads).map_err(|e| e.to_string())?;
+            println!(
+                "land-water-finish: {} fine tiles, {} level 0, {} bytes, {:.2} s",
+                f.tiles,
+                f.level0,
+                f.bytes,
+                start.elapsed().as_secs_f64()
+            );
+            let r = finish(&dir, Grid::WATER, opts).map_err(|e| e.to_string())?;
+            print_report("land-water-finish", &r, start);
+            Ok(())
+        }
         _ => Err(USAGE.into()),
     }
+}
+
+/// Cuts one band of fine tiles.
+fn land_water_band(args: &[String]) -> Result<(), String> {
+    let mut rest = Vec::new();
+    let mut region = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--box" {
+            let v = it.next().ok_or(USAGE)?;
+            region = Some(Region::parse(v).map_err(|e| e.to_string())?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let (positional, _, opts) = parse_many(&rest)?;
+    let [band, raw, geoid, out] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    let band = band.to_string_lossy();
+    let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
+    let start = Instant::now();
+    let w = land_water::cut_band(band, raw, geoid, out, region.as_ref(), opts.threads)
+        .map_err(|e| e.to_string())?;
+    let bytes: u64 = w.entries.iter().map(|e| e.length).sum();
+    println!(
+        "land-water-band {band}: {} tiles, {} level 0 with water, {bytes} bytes, {:.2} s",
+        w.entries.len(),
+        w.level0.len(),
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 /// Prints every channel of a kind at one point of a cut.

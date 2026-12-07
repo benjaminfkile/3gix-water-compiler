@@ -15,11 +15,15 @@
 //!   grid, bilinear resampling, the nearest point fill, `--box`, the cut.
 //! - [`geoid`], [`sea_surface`], [`tides`], [`optics`]: the readers of the
 //!   EGM2008, DTU21, EOT20, and MODIS-Aqua files (W1b brief items 1 to 4).
+//! - [`land_water`]: the fine tiles cut from the raw GLO-30 tiles band by
+//!   band: where water is on land and how high it stands (W2a brief item
+//!   4).
 //! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
 
 pub mod geoid;
+pub mod land_water;
 pub mod optics;
 pub mod probe;
 pub mod pyramid;

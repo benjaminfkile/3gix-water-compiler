@@ -3,7 +3,8 @@
 //! The source set of `client-compute.md` section 5.3: coarse tiles in the
 //! format of [`water_tiles::coarse`], the manifest of section 5.1
 //! (`manifest.bin`, the core library's encoder) over every kind in the
-//! directory, and a `summary.json` with tiles and bytes per kind and level
+//! directory and the fine tiles of [`crate::land_water`] when its
+//! `fine.entries` is there (listed in the summary as kind 0, `fine`), and a `summary.json` with tiles and bytes per kind and level
 //! and the manifest hash.
 //!
 //! # Base level, then the rest
@@ -45,6 +46,7 @@ use std::path::{Path, PathBuf};
 use gx_core::manifest::{self, Entry, Manifest};
 use gx_core::sha256::{sha256, to_hex, DIGEST_LEN};
 use water_tiles::coarse::{coarsen_mean, coarsen_valid, ChannelRef};
+use water_tiles::fine::FineKey;
 use water_tiles::grid::{TILE_SAMPLES, TILE_SIZE};
 use water_tiles::{Grid, Kind, Tile, TileError, TileKey, KINDS};
 
@@ -160,7 +162,10 @@ impl Report {
         ));
         s.push_str("  \"levels\": [\n");
         for (i, l) in self.levels.iter().enumerate() {
-            let name = Kind::from_id(l.kind).map_or("", |k| k.name);
+            let name = match l.kind {
+                0 => "fine",
+                k => Kind::from_id(k).map_or("", |k| k.name),
+            };
             s.push_str(&format!(
                 "    {{ \"kind\": {}, \"name\": \"{}\", \"level\": {}, \"tileRows\": {}, \"tileCols\": {}, \"tiles\": {}, \"bytes\": {} }}{}\n",
                 l.kind,
@@ -485,8 +490,36 @@ pub fn finish(out: &Path, grid: Grid, opts: Options) -> Result<Report, PyramidEr
             });
         }
     }
+    // The fine tiles of `water-tiler land-water-finish`, listed as kind 0.
+    let fine_entries = out.join(crate::land_water::FINE_ENTRIES_FILE);
+    if fine_entries.exists() {
+        let fine = crate::land_water::read_entries(&fine_entries)
+            .map_err(|e| PyramidError::Io(fine_entries.clone(), io::Error::other(e.0)))?;
+        let g = Grid::FINE;
+        for level in g.levels() {
+            levels.push(LevelSummary {
+                kind: 0,
+                level,
+                tile_rows: g.tile_rows(level),
+                tile_cols: g.tile_cols(level),
+                tiles: 0,
+                bytes: 0,
+            });
+        }
+        for e in fine {
+            entries.insert(e.id, e);
+        }
+    }
     for e in entries.values() {
-        let key = TileKey::from_id(e.id);
+        let key = match FineKey::from_id(e.id) {
+            Some(f) => TileKey {
+                kind: 0,
+                level: f.level,
+                row: f.row,
+                col: f.col,
+            },
+            None => TileKey::from_id(e.id),
+        };
         let l = levels
             .iter_mut()
             .find(|l| l.kind == key.kind && l.level == key.level)

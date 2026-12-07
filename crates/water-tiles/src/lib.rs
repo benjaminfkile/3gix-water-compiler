@@ -1,4 +1,4 @@
-//! The water compiler's coarse tiles, shared by the tiler, the modules,
+//! The water compiler's coarse and fine tiles, shared by the tiler, the modules,
 //! and other compilers.
 //!
 //! The coarse tiles of `plan.md` (source tiles): datasets on the 15
@@ -14,6 +14,11 @@
 //!   below, and which tiles a region needs.
 //! - [`coarse`]: the container (`3GWC`, version 1), its kinds, tile ids,
 //!   value conversions to SI, and the coarser level rules.
+//! - [`fine`]: the fine tiles (`3GWF`, version 1) on the terrain
+//!   compiler's GLO-30 grid: where water is on land and how high it stands,
+//!   their ids, coarser levels, and sampling (W2a brief items 1 to 3).
+//! - [`presence`]: which fine tiles exist, in the terrain compiler's
+//!   presence map format.
 //! - [`sample`]: bilinear sampling of one channel over a level, across tile
 //!   edges, from tiles the caller supplies.
 //! - [`fixture`]: the synthetic world tests and timing use.
@@ -32,8 +37,10 @@
 
 pub mod check;
 pub mod coarse;
+pub mod fine;
 pub mod fixture;
 pub mod grid;
+pub mod presence;
 pub mod sample;
 
 pub use coarse::{Kind, Tile, TileError, TileKey, KINDS};

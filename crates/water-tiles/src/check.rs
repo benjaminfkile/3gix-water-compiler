@@ -1,4 +1,5 @@
-//! A fixed digest over everything this crate computes.
+//! A fixed digest over everything this crate computes, coarse and fine
+//! tiles.
 //!
 //! [`digest`] encodes a set of tiles of every kind with fixed contents,
 //! decodes them back, samples them at fixed points on two levels, lists the
@@ -133,7 +134,66 @@ pub fn digest() -> [u8; DIGEST_LEN] {
             h.update(&[level_for(&Grid::WATER, kind, spacing)]);
         }
     }
+    fine_digest(&mut h);
     h.finish()
+}
+
+/// The fine part of [`digest`]: four level 0 tiles of the synthetic fine
+/// world and the level 1 tile above them, encoded, decoded, and sampled
+/// with [`crate::fine::sample`] at fixed points on both levels, then
+/// [`crate::fine::tiles_for_region`] and [`crate::fine::level_for`].
+fn fine_digest(h: &mut Sha256) {
+    use crate::fine::{self, FineKey, FineTile};
+    use crate::fixture::fine_tile;
+    use crate::presence::Presence;
+    let keys = [(318, 800), (318, 801), (319, 800), (319, 801)];
+    let zeros: Vec<FineTile> = keys.iter().map(|&(r, c)| fine_tile(r, c)).collect();
+    let one = fine::coarsen_tile(
+        FineKey {
+            level: 1,
+            row: 159,
+            col: 400,
+        },
+        [&zeros[0], &zeros[1], &zeros[2], &zeros[3]],
+    );
+    let mut decoded = BTreeMap::new();
+    for t in zeros.iter().chain([&one]) {
+        let bytes = t.encode();
+        h.update(&t.id().to_le_bytes());
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+        let back = FineTile::decode_id(t.id(), &bytes).expect("the fine tile decodes");
+        assert_eq!(&back, t, "the fine tile round trips");
+        decoded.insert(t.id(), back);
+    }
+    let presence = Presence::from_level0(&Grid::FINE, &keys.into_iter().collect());
+    let d = core::f64::consts::PI / 180.0;
+    for level in [0u8, 1] {
+        for i in 0..16u32 {
+            for j in 0..16u32 {
+                let lat = (10.01 + 0.48 * f64::from(i) / 15.0) * d;
+                let lon = (20.01 + 0.48 * f64::from(j) / 15.0) * d;
+                let s = fine::sample(level, lat, lon, &decoded, &presence).expect("every tile");
+                h.update(&s.fraction.to_bits().to_le_bytes());
+                h.update(&[s.class]);
+                h.update(&s.surface.to_bits().to_le_bytes());
+                h.update(&s.depth.to_bits().to_le_bytes());
+            }
+        }
+        for i in 0..8u32 {
+            let lat = (9.0 + 0.3 * f64::from(i)) * d;
+            let lon = (19.0 + 0.3 * f64::from(i)) * d;
+            let ids =
+                fine::tiles_for_region(&presence, level, lat, lat + 0.2 * d, lon, lon + 0.2 * d);
+            h.update(&(ids.len() as u64).to_le_bytes());
+            for id in ids {
+                h.update(&id.to_le_bytes());
+            }
+        }
+    }
+    for i in 0..12 {
+        h.update(&[fine::level_for(Grid::FINE.spacing(0) * f64::from(i) * 7.3)]);
+    }
 }
 
 #[cfg(test)]

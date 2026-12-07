@@ -14,11 +14,11 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
 
-None of the modules exists yet. What exists today is the coarse tile format, its pyramid builder, and the readers that cut the four coarse datasets into it.
+None of the modules exists yet. What exists today is the coarse tile format, its pyramid builder, the readers that cut the four coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30.
 
 ## Crates
 
-- `crates/water-tiles`: the coarse tile container, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
+- `crates/water-tiles`: the coarse tile container, the fine tiles and their presence map, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
 - `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, and MODIS-Aqua files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
@@ -74,6 +74,52 @@ water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 
 Output layout: `<dir>/tiles/{kind name}/{level}/{row}/{col}.3gwc`, `<dir>/manifest.bin`, `<dir>/summary.json`. The output is the same on any thread count, and a run resumes: a tile on disk with the right hash is not rewritten.
 
+## The fine grid and the fine tiles
+
+The fine tiles (`water_tiles::fine`) lie on the terrain compiler's GLO-30 grid exactly: 0.9375 arcseconds (15/16), 691200 rows by 1382400 columns, cell centered as above, tiles of 960 x 960 samples, levels 0 to 10, with the same tile rows, columns, wrap, and pole rules. A fine tile and a terrain elevation tile with the same level, row, and column cover the same samples. A level 0 tile spans a quarter degree; level 4 has the 15 arcsecond spacing of the coarse grid.
+
+One zstd frame (level 9) of:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `3GWF` |
+| 4 | 2 | version, `u16` LE, 1 |
+| 6 | 1 | level, `u8` |
+| 7 | 1 | reserved, 0 |
+| 8 | 4 | row, `u32` LE |
+| 12 | 4 | col, `u32` LE |
+| 16 | | four planar channels of 960 x 960 values, north row first, west column first, little-endian |
+
+| Channel | Type | Meaning |
+|---|---|---|
+| class | `u8` | the kind of water or ice that most of the sample's wet part is: 0 none, 1 ocean, 2 lake, 3 river, 4 stream, 5 land ice, 6 floating ice (the GLO-30 cut writes 0 to 3) |
+| fraction | `u8` | `value / 255`: the share of the sample that is water or ice; 0 or 255 at level 0 |
+| surface | `i32` | height of the top of the water or ice above the WGS84 ellipsoid, millimeters; 0 where fraction is 0 and where class is ocean (the sea's height is coarse kind 2) |
+| depth | `u16` | thickness of the water or ice, steps of 0.05 m, saturating; 0 means not known yet (the GLO-30 cut writes 0) |
+
+Tile id: `(1 << 63) | (level << 48) | (row << 24) | col`, so fine and coarse ids never collide in one manifest. A fine tile exists on levels 0 to 3 only where some sample of it has a fraction above 0; levels 4 to 10 cover the globe. Which fine tiles exist is `presence-fine.bin`, in the terrain compiler's presence map format (`3GTP`, one bit per level 0 tile). A tile that does not exist reads as no water.
+
+Coarser levels: fraction is the rounded mean of the four fractions below; surface and depth are the fraction-weighted means of the samples below whose class is not ocean (0 when there are none); class is the class with the largest summed fraction below, ties to the lower number. Integer arithmetic, rounding half away from zero.
+
+Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface and depth bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; class of the nearest of the four samples with a fraction above 0, else 0. A tile the presence map says does not exist reads as zeros; one it says exists and the caller did not supply is an error. `water_tiles::fine::tiles_for_region` lists only tiles that exist, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles too.
+
+### Cutting the fine tiles
+
+```text
+water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--threads N]
+water-tiler land-water-done BAND OUT
+water-tiler land-water-finish OUT [--threads N]
+sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw]
+```
+
+- `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. The band writes `fine-bands/{band}.entries` last, which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
+- `land-water-done` exits 0 when a band is done and 1 otherwise.
+- `land-water-finish` builds levels 5 to 10, `presence-fine.bin`, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present. `finish` and `upload` include the fine tiles whenever `fine.entries` is there.
+- `scripts/land-water.sh` downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
+- `synth` also writes the synthetic fine world's level 0 tiles (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river), their presence map, and `fine.entries`.
+
+Output layout: `<dir>/tiles/fine/{level}/{row}/{col}.3gwf`. The output is the same on any thread count, and a band resumes: a tile on disk with the right hash is not rewritten.
+
 ### Cutting the datasets
 
 `geoid`, `sea-surface`, `tides`, and `optics` each read one dataset from local disk and write the base level tiles of its kind into `OUT`. Nothing is downloaded. With `--box` (degrees, longitudes either -180 to 180 or 0 to 360) only the base level tiles touching the box are written; `finish` builds the rest of a pyramid once its whole base level is there. A cut is deterministic and resumes as `finish` does. Each reader checks dimensions, types, the first and last coordinates, and the attributes named below before it cuts, and fails with the reason.
@@ -112,7 +158,7 @@ water-tiler sample out geoid 37 -119
 
 ## Data, licences, credits
 
-The coarse kinds are cut from these datasets (`plan.md`, data, licences, credits). No data is in this repository.
+The coarse kinds and the fine tiles are cut from these datasets (`plan.md`, data, licences, credits). No data is in this repository.
 
 | Kind | Data | Licence | Credit or condition |
 |---|---|---|---|
@@ -120,3 +166,4 @@ The coarse kinds are cut from these datasets (`plan.md`, data, licences, credits
 | 2 sea surface | DTU21 mean sea surface | CC BY 4.0 | Andersen 2022, doi 10.11583/DTU.19383221.v2 |
 | 3 tides | EOT20 tides | CC BY 4.0 | Hart-Davis et al. 2021, doi 10.17882/79489 and doi 10.5194/essd-13-3869-2021 |
 | 4 water optics | Water colour and clarity: MODIS-Aqua chlorophyll and Kd490 (NASA) | no restrictions (NASA's default), citation asked | doi 10.5067/AQUA/MODIS/L3M/CHL/2022.0 and doi 10.5067/AQUA/MODIS/L3M/KD/2022.0 |
+| fine tiles | Copernicus DEM GLO-30 with its water body mask | the Copernicus DEM licence (its own text; use, change, and redistribution allowed, commercial too) | "produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved", and "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30"; both pass on to whoever receives the tiles |
