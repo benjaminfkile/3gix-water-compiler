@@ -1,0 +1,19 @@
+[package]
+name = "water-tiler"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Builds the water compiler's coarse tile pyramids from base level tiles and uploads them to a hub as a source set."
+
+[lib]
+name = "water_tiler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "water-tiler"
+path = "src/main.rs"
+
+[dependencies]
+water-tiles = { path = "../water-tiles" }
+gx-core = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls"] }

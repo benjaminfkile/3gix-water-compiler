@@ -1,0 +1,19 @@
+//! The water tiler: builds the coarse tile pyramids of [`water_tiles`] and
+//! uploads them to a hub as a source set.
+//!
+//! This is the producing side of `client-compute.md` section 5 (source
+//! data) for the coarse tiles of `plan.md` (source tiles): section 5.3 says
+//! a source set is made by a tool in the compiler's repository that reads
+//! the raw dataset from local disk, writes tiles, uploads each with
+//! `PUT /source/{hash}`, then uploads the manifest of section 5.1.
+//!
+//! - [`pyramid`]: the base level writer and the deterministic, resumable
+//!   builder of the coarser levels, the manifest, and the summary.
+//! - [`synth`]: the synthetic world as pyramids, for tests and timing.
+//! - [`upload`]: the uploader.
+
+#![warn(missing_docs)]
+
+pub mod pyramid;
+pub mod synth;
+pub mod upload;
