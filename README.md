@@ -112,11 +112,11 @@ The state map (`water_tiles::state`) says which fine tiles are stored. Two bits 
 
 A tile of levels 1 to 3 is all dry or all ocean when its four children are and agree, and stored otherwise; the map answers that from level 0 (`StateMap::state(level, row, col)`). Levels 4 to 10 are always stored. Bytes: one zstd frame (level 9) of `"3GWM"`, version `u16` 1, reserved `u16` 0, level 0 tile rows `u32`, level 0 tile columns `u32` (720 and 1440 on the fine grid; fewer on a test grid of the same layout, which the shape gives), then the packed states, unused bits 0.
 
-The map is a source tile: it is written as `tiles/fine/state.3gwm`, listed in the manifest under the id `(1 << 63) | (0xFF << 48)` (`water_tiles::state::STATE_ID`; no fine tile has level 255), and uploaded with the rest. A module lists it among its sources and reads it like a tile; nothing is compiled into a module.
+The map is not a source tile: it is written as `tiles/fine/state.3gwm` but left out of the manifest and the upload. The water module compiles it in (`crates/water-module/data/fine-state.3gwm`, see the water module below), as the terrain module compiles its presence map, so a new cut of the fine tiles is a new module version. `water_tiles::state::STATE_ID`, `(1 << 63) | (0xFF << 48)` (no fine tile has level 255), names it where tools list it beside tiles.
 
 Coarser levels: fraction is the rounded mean of the four fractions below; surface and depth are the fraction-weighted means of the samples below whose class is not ocean (0 when there are none); class is the class with the largest summed fraction below, ties to the lower number. Where the rounded fraction is 0, class, surface, and depth are 0 too. Integer arithmetic, rounding half away from zero.
 
-Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface and depth bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; class of the nearest of the four samples with a fraction above 0, else 0. It takes the state map: a sample in an all dry tile reads class 0, fraction 0; in an all ocean tile class 1, fraction 255, surface 0, depth 0; in a stored tile the caller must have supplied the tile (an error otherwise). `water_tiles::fine::tiles_for_region` lists the state map's id first, then only stored tiles, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles and the state map too.
+Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface and depth bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; class of the nearest of the four samples with a fraction above 0, else 0. It takes the state map: a sample in an all dry tile reads class 0, fraction 0; in an all ocean tile class 1, fraction 255, surface 0, depth 0; in a stored tile the caller must have supplied the tile (an error otherwise). `water_tiles::fine::tiles_for_region` lists only stored tiles, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles and the state map too.
 
 ### Cutting the fine tiles
 
@@ -129,7 +129,7 @@ sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw]
 
 - `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. A level 0 tile is written only when it is neither all dry nor all ocean; a place with no raw tile is all ocean and writes nothing, so a band without raw tiles writes no tile. The band writes `fine-bands/{band}.entries` last (its tiles' manifest entries and the state of each of its level 0 tiles), which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
 - `land-water-done` exits 0 when a band is done and 1 otherwise.
-- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`), the state map, and every coarse kind present. `finish` and `upload` include the fine tiles and the state map whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
+- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present, not the state map. `finish` and `upload` include the fine tiles whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
 - `--grid ROWSxCOLS` on the fine commands names a smaller fine grid of the same layout (tiles of 960 samples, `rows / 180` samples per degree, a whole number of level 4 tile rows whose count divides 180), for tests; for example `46080x92160`, three bands of 60 degrees.
 - `scripts/land-water.sh` downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
 - `synth` also builds the synthetic fine world (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river) as a whole fine pyramid: its stored level 0 tiles, each band's states, then the fine finish with its state map. `--fine-grid ROWSxCOLS` names a smaller fine grid of the same layout.
@@ -182,6 +182,8 @@ water-tiler sample out geoid 37 -119
  "inputs": [{"layer": "system", "frames": [4]}]}
 ```
 
+**The compiled state map.** The module carries the fine tiles' state map (`crates/water-module/data/fine-state.3gwm`, compiled in with `include_bytes!`), since `gx_sources` is passed no tiles and may list only ids the manifest lists (`client-compute.md` sections 4.1 and 5.2). The committed file is the fixture world's map on the real grids (`water-module fixture-state FILE` writes it; a test regenerates it and requires the same bytes). Before building the module for a real layer, copy `tiles/fine/state.3gwm` of the real cut over it; the map must be the one of the cut whose manifest the layer uses (`sourceManifest`). A new cut of the fine tiles is a new module version. `gx_sources` lists, over that map, only stored fine tiles, and coarse tiles only where they may be needed: a tile whose fine tiles are all dry (on levels 4 and up: built only from all dry tiles) lists nothing and is the empty sheet tile without reading anything; `gx_compile` reads the same map and is given no map tile.
+
 The frame is `GX_FRAME_ID` (default 4). The module reads that frame's record from its one frames slot and fills the frame the record names. A surface key of that frame gets a sheet tile or the empty sheet tile; a surface key of another frame the empty sheet tile; a cell key the empty section; `registry` the empty registry; a frame key the empty record. An empty record, or a number of records other than one, is a module failure with the reason.
 
 ### What each value is
@@ -206,15 +208,15 @@ A dry vertex takes the material of its nearest wet vertex too.
 
 ### Optics constants
 
-Austin, R. W. and Petzold, T. J. (1986), "Spectral dependence of the diffuse attenuation coefficient of light in ocean waters", Optical Engineering 25(3): `K(l) = m(l) (K(490) - K_w(490)) + K_w(l)`. Bands at their centers:
+Austin, R. W. and Petzold, T. J., "Spectral dependence of the diffuse attenuation coefficient of light in ocean waters", Optical Engineering 25(3) (1986): `K(l) = m(l) (K(490) - K_w(490)) + K_w(l)`. The relation and every number below are theirs, from Table 4 of the paper, read from the 1984 SPIE printing reproduced in SIO Ref. 87-18. Bands at their centers:
 
-| Band | `m` (Austin and Petzold 1986) | `k_w`, per meter (Smith and Baker 1981, `a + b/2`) |
+| Band | `m` | `k_w`, per meter |
 |---|---|---|
-| 650 nm | 0.30 | 0.350 |
-| 550 nm | 0.46 | 0.0648 |
-| 450 nm | 1.19 | 0.0170 |
+| 650 nm | 0.7300 | 0.3559 |
+| 550 nm | 0.5860 | 0.0640 |
+| 450 nm | 1.4158 | 0.0176 |
 
-`K_w490` = 0.0166 per meter (Smith and Baker 1981, `a + b/2`). These nine numbers are to be checked against the published tables in session.
+`K_w490` = 0.0224 per meter. The paper gives the relation for an attenuation at 490 nm below 0.16 per meter; above that the module still applies it (see the known limits).
 
 ### Tides
 
@@ -228,8 +230,8 @@ A sheet's time counts from the Unix epoch. With `R` and `Q` the in-phase and qua
 - The radiating temperature is a constant 288 K until a later task has measured temperatures.
 - Fresh water optics are placeholders.
 - A river mouth may step by the difference between the geoid and the mean sea surface: rivers stand on the geoid, the sea on the mean sea surface.
-- `gx_sources` is not passed the state map (`client-compute.md` section 4.1 passes it the request and the frame records only), so it lists the state map and every fine tile of the tile's region, stored or not. The hub's worker treats an id the manifest does not list as a module failure (section 5.2), so over all dry or all ocean fine tiles the module as it stands fails in the worker; see the summary of task W5 for the choices. `gx_compile` reads the state map and needs only the stored tiles. The CLI with `--tiles DIR` lists only the stored ones.
-- `gx_sources` cannot know that a tile has no water before it reads the tiles, so a dry tile lists the coarse tiles too.
+- The ocean extinction applies Austin and Petzold's relation above an attenuation at 490 nm of 0.16 per meter too, where the paper does not give it.
+- The state map says only whether a fine tile is all dry, all ocean, or stored, so a tile whose fine tiles may hold water (a stored one among them) lists the coarse tiles of kinds 2, 3, and 4 even when its only water is a lake or a river. A tile whose fine tiles are all dry lists nothing.
 
 ### Command
 
@@ -241,9 +243,10 @@ water-module tile LAT_DEG LON_DEG LEVEL
 water-module tide LAT_DEG LON_DEG UNIX_SECONDS (--fixture | --tiles DIR)
 water-module bench RUNS KEY... (--fixture | --tiles DIR)
 water-module conformance DIR
+water-module fixture-state FILE
 ```
 
-`--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids: the grids are the directory's state map's, the coarse grid 1/16 as fine). `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `conformance DIR` writes the vectors of `conformance/module` (13 cases listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+`sources` lists what `gx_sources` lists over the compiled map. `--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids) over the directory's own `tiles/fine/state.3gwm` instead of the compiled map, and says so in its output; the grids are that map's, the coarse grid 1/16 as fine. `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `fixture-state FILE` writes the fixture world's state map, the committed `data/fine-state.3gwm`. `conformance DIR` writes the vectors of `conformance/module` (13 cases listed in its `index.json`; the fixture's tides hold values only in K1 and M2 so the tiles compress); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## Data, licences, credits
 

@@ -14,8 +14,14 @@
 //! `water-tiler synth` builds the same kind of world as a directory on
 //! small grids; [`crate::cli`] reads either.
 //!
-//! [`record`] is the frame record the system layer answers for the frame
-//! the module fills. Nothing here is on the module's output path.
+//! The tides (coarse kind 3) hold the world's values only in the
+//! constituents of [`TIDE_CONSTITUENTS`] and zeros in the rest, so the
+//! conformance vectors' tiles compress (W5b brief item 3).
+//!
+//! [`state_map`] is the map the module compiles in
+//! (`data/fine-state.3gwm`, [`crate::states`]); a test pins that the two
+//! agree. [`record`] is the frame record the system layer answers for the
+//! frame the module fills. Nothing here is on the module's output path.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -23,10 +29,11 @@ use std::sync::OnceLock;
 use gx_core::frame_record::FrameRecord;
 use gx_core::units::{Kilograms, Meters, Vec3};
 use water_tiles::coarse::Kind;
+use water_tiles::coarse::{tide_channel, TIDES};
 use water_tiles::fine::{FineKey, FineTile, Stored, FINE_TILE_SIZE};
 use water_tiles::fixture::{fine_region, fine_world, is_sea, world, MAX_CHANNELS};
 use water_tiles::grid::{TILE_SAMPLES, TILE_SIZE};
-use water_tiles::state::{StateMap, TileState, STATE_ID};
+use water_tiles::state::{StateMap, TileState};
 use water_tiles::{Grid, Tile, TileKey};
 
 use crate::frame::Frame;
@@ -140,8 +147,35 @@ pub fn fine_tile(key: FineKey) -> FineTile {
     FineTile::from_samples(key, &samples)
 }
 
+/// The constituents (indices of [`water_tiles::coarse::CONSTITUENTS`])
+/// whose tide values the fixture keeps: K1 and M2, one diurnal and one
+/// semidiurnal. The others are zero.
+pub const TIDE_CONSTITUENTS: [usize; 2] = [2, 4];
+
+/// Whether channel `ch` of `kind` is kept: every channel but the tide
+/// values of constituents outside [`TIDE_CONSTITUENTS`].
+fn kept(kind: &Kind, ch: usize) -> bool {
+    kind.id != TIDES.id
+        || kind.valid == Some(ch)
+        || TIDE_CONSTITUENTS
+            .iter()
+            .any(|&k| ch == tide_channel(k, false) || ch == tide_channel(k, true))
+}
+
+/// Lattice samples along a side of the blocks the fixture's coarse tiles
+/// are constant over: each block takes the world at its center, so the
+/// tiles compress (W5b brief item 3).
+pub const COARSE_BLOCK: u32 = 8;
+
+/// The center of the block of lattice index `i`, as a fraction of `n`.
+fn block_center(i: u32, n: f64) -> f64 {
+    let b = i - i % COARSE_BLOCK;
+    ((f64::from(b) + 0.5 * f64::from(COARSE_BLOCK)) / n).min(1.0)
+}
+
 /// The fixture coarse tile with key `key`, on any level of
-/// [`Grid::WATER`].
+/// [`Grid::WATER`]: the world at the center of each sample's block of
+/// [`COARSE_BLOCK`] lattice samples.
 pub fn coarse_tile(key: TileKey) -> Tile {
     let g: Grid = GRIDS.coarse;
     let kind: &Kind = Kind::from_id(key.kind).expect("a coarse kind");
@@ -152,15 +186,17 @@ pub fn coarse_tile(key: TileKey) -> Tile {
     let mut one = [0i32; MAX_CHANNELS];
     for i in 0..TILE_SIZE {
         let r = g.lattice_row(key.level, i64::from(key.row * TILE_SIZE + i));
-        let v = ((f64::from(r) + 0.5) / rows).min(1.0);
+        let v = block_center(r, rows);
         for j in 0..TILE_SIZE {
             let c = g.lattice_col(key.level, i64::from(key.col * TILE_SIZE + j))
                 % g.wrap_cols(key.level);
-            let u = (f64::from(c) + 0.5) / cols;
+            let u = block_center(c, cols);
             world(kind, u, v, &mut one);
             let k = (i * TILE_SIZE + j) as usize;
             for ch in 0..n {
-                values[ch * TILE_SAMPLES + k] = one[ch];
+                if kept(kind, ch) {
+                    values[ch * TILE_SAMPLES + k] = one[ch];
+                }
             }
         }
     }
@@ -174,9 +210,7 @@ pub fn tile_bytes(id: u64) -> Vec<u8> {
     if let Some(b) = cache.lock().expect("cache").get(&id) {
         return b.clone();
     }
-    let b = if id == STATE_ID {
-        state_map().encode()
-    } else if let Some(k) = FineKey::from_id(id) {
+    let b = if let Some(k) = FineKey::from_id(id) {
         fine_tile(k).encode()
     } else {
         coarse_tile(TileKey::from_id(id)).encode()

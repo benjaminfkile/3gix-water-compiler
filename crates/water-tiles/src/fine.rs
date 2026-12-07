@@ -35,9 +35,8 @@
 //! ([`FineKey::id`]), so fine and coarse ids never collide in one manifest.
 //! A fine tile of levels 0 to [`FINE_LEVELS`]` - 1` is stored only when it
 //! is neither all dry nor all ocean; levels [`FINE_LEVELS`] and up are
-//! stored whole. The state map ([`crate::state`], id
-//! [`crate::state::STATE_ID`]) says which tiles are stored and what the
-//! others hold.
+//! stored whole. The state map ([`crate::state`]) says which tiles are
+//! stored and what the others hold.
 //!
 //! # Coarser levels
 //!
@@ -59,7 +58,7 @@ use core::fmt;
 
 use crate::coarse::{decompress_max, TileError, TileKey, MAX_INDEX, ZSTD_LEVEL};
 use crate::grid::Grid;
-use crate::state::{StateMap, TileState, STATE_ID};
+use crate::state::{StateMap, TileState};
 
 /// The four magic bytes of a fine tile: `3GWF` in ASCII.
 pub const MAGIC: [u8; 4] = *b"3GWF";
@@ -555,9 +554,9 @@ pub fn sample<S: FineSource + ?Sized>(
 
 /// The sources [`sample`] may read anywhere on `level` in the box from
 /// `lat_min` to `lat_max` and `lon_min` to `lon_max` (radians), on the grid
-/// of `states`: the state map's id ([`STATE_ID`]) first, then the ids of
-/// the stored fine tiles, ascending and unique. A tile that is all dry or
-/// all ocean is read from the map, so it is not listed.
+/// of `states`: the ids of the stored fine tiles, ascending and unique. A
+/// tile that is all dry or all ocean is read from the map, so it is not
+/// listed; the map itself is not a source tile and is not listed either.
 pub fn tiles_for_region(
     states: &StateMap,
     level: u8,
@@ -576,7 +575,6 @@ pub fn tiles_for_region(
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    ids.insert(0, STATE_ID);
     ids
 }
 
@@ -805,15 +803,15 @@ mod tests {
         );
         // Levels 4 and up are always stored.
         assert!(sample(4, lat, lon, &empty, &m).is_err());
-        // Region listing names the state map, then only stored tiles.
+        // Region listing names only stored tiles.
         let d = 1e-6;
         let ids = tiles_for_region(&m, 0, lat - d, lat + d, lon - d, lon + d);
-        assert_eq!(ids, vec![STATE_ID, key.id()]);
+        assert_eq!(ids, vec![key.id()]);
         let (lat, lon) = at(300.0 * 960.0 + 5.0, 701.0 * 960.0 + 5.0);
         let ids = tiles_for_region(&m, 0, lat - d, lat + d, lon - d, lon + d);
-        assert_eq!(ids, vec![STATE_ID]);
+        assert!(ids.is_empty());
         let ids = tiles_for_region(&m, 1, lat - d, lat + d, lon - d, lon + d);
-        assert_eq!(ids.len(), 2);
+        assert_eq!(ids.len(), 1);
         assert_eq!(level_for(GRID.spacing(3) * 1.5), 3);
     }
 

@@ -20,8 +20,7 @@ use gx_core::validate::LayerKind;
 use gx_core::validate_for_kind;
 use gx_module_guest::run_compile_v2;
 use water_module::conformance::{files, VECTORS};
-use water_module::sheet::Grids;
-use water_module::{compile, fixture, sources, WaterModule};
+use water_module::{compile, fixture, sources, states, WaterModule};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/module");
 
@@ -65,11 +64,12 @@ fn the_module_is_the_library() {
         if matches!(key, ChunkKey::Frame(_)) {
             continue;
         }
-        let ids = sources(&fixture::frame(), &Grids::REAL, None, &key);
+        let ids = sources(&fixture::frame(), states::compiled(), &key);
         assert_eq!(v.sources().unwrap(), ids, "{}", v.name);
         let tiles = fixture::tiles(&ids);
         let direct = compile(
             &fixture::frame(),
+            states::compiled(),
             &key,
             tiles.iter().map(|(id, b)| (*id, b.as_slice())),
         )

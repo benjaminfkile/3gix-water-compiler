@@ -23,8 +23,8 @@
 //! `land-water-done` exits 0 when a band is done, 1 otherwise.
 //! `land-water-finish` builds the fine levels 1 to 10 and the state map
 //! (`tiles/fine/state.3gwm`), then runs `finish` on the directory so one
-//! manifest lists the fine tiles, the state map, and every coarse kind
-//! present. On `land-water-band` `--grid` names a smaller fine grid of the
+//! manifest lists the fine tiles and every coarse kind present (the state
+//! map is not a source tile: it is compiled into the water module). On `land-water-band` `--grid` names a smaller fine grid of the
 //! same layout ([`water_tiler::land_water::fine_grid`]), for tests;
 //! `land-water-finish` takes the options of `synth`: `--fine-grid` for the
 //! fine grid and `--grid` for the coarse one, so it finishes a directory
@@ -286,7 +286,7 @@ fn print_report(what: &str, r: &Report, start: Instant) {
 
 fn print_fine(what: &str, f: &land_water::Finished, start: Instant) {
     println!(
-        "{what}: {} fine source tiles (the state map among them), {} bytes (state map {}); level 0: {} all dry, {} all ocean, {} stored; {:.2} s",
+        "{what}: {} fine source tiles, {} bytes (state map, not listed, {}); level 0: {} all dry, {} all ocean, {} stored; {:.2} s",
         f.tiles,
         f.bytes,
         f.state_bytes,
