@@ -17,3 +17,9 @@ path = "src/main.rs"
 water-tiles = { path = "../water-tiles" }
 gx-core = { workspace = true }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# HDF5 1.14 built from source with zlib (every dataset this tiler reads is
+# NetCDF4 over HDF5, deflate compressed), so no system package is needed.
+# Pinned as the terrain compiler pins it: below the releases that bundle
+# HDF5 2, whose build needs a newer CMake.
+hdf5 = { package = "hdf5-metno", version = "=0.9.4", features = ["static", "zlib"] }
+ndarray = "0.16"

@@ -11,9 +11,20 @@
 //!   builder of the coarser levels, the manifest, and the summary.
 //! - [`synth`]: the synthetic world as pyramids, for tests and timing.
 //! - [`upload`]: the uploader.
+//! - [`source`]: what the readers of measured datasets share: the source
+//!   grid, bilinear resampling, the nearest point fill, `--box`, the cut.
+//! - [`geoid`], [`sea_surface`], [`tides`], [`optics`]: the readers of the
+//!   EGM2008, DTU21, EOT20, and MODIS-Aqua files (W1b brief items 1 to 4).
+//! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
 
+pub mod geoid;
+pub mod optics;
+pub mod probe;
 pub mod pyramid;
+pub mod sea_surface;
+pub mod source;
 pub mod synth;
+pub mod tides;
 pub mod upload;

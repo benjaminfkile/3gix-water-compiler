@@ -5,7 +5,20 @@
 //! water-tiler finish <dir> [--grid ROWSxCOLS] [--threads N]
 //! water-tiler synth <dir> [--grid ROWSxCOLS] [--threads N]
 //! water-tiler upload <dir>
+//! water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
+//! water-tiler sea-surface FILE OUT [--box ...] [--grid ...] [--threads N]
+//! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
+//! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
+//! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 //! ```
+//!
+//! `geoid`, `sea-surface`, `tides`, and `optics` read a measured dataset
+//! (the modules [`water_tiler::geoid`], [`water_tiler::sea_surface`],
+//! [`water_tiler::tides`], [`water_tiler::optics`]) and write the base level
+//! tiles of its kind into `OUT`, only those touching `--box` (degrees) when
+//! it is given; `finish` then builds the rest once the whole base level is
+//! there. `sample` prints every channel of a kind (by name) at one point
+//! (degrees) from the base level tiles in `OUT`, to check a cut.
 //!
 //! `finish` builds, for every kind whose base level tiles are in `<dir>`,
 //! the levels above its base level, then `manifest.bin` and
@@ -20,14 +33,23 @@ use std::time::Instant;
 
 use gx_core::sha256::to_hex;
 use water_tiler::pyramid::{finish, Options, Report};
+use water_tiler::source::{cut, Region, SourceGrid};
 use water_tiler::synth::synth;
 use water_tiler::upload::{upload, Hub};
+use water_tiler::{geoid, optics, sea_surface, tides};
+use water_tiles::coarse::{CONSTITUENTS, GEOID, SEA_SURFACE, TIDES, WATER_OPTICS};
 use water_tiles::Grid;
+use water_tiles::Kind;
 
 const USAGE: &str = "usage:
   water-tiler finish <dir> [--grid ROWSxCOLS] [--threads N]
   water-tiler synth <dir> [--grid ROWSxCOLS] [--threads N]
-  water-tiler upload <dir>";
+  water-tiler upload <dir>
+  water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
+  water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+  water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+  water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+  water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,8 +92,93 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("manifest {}", to_hex(&r.manifest_hash));
             Ok(())
         }
+        Some(cmd @ ("geoid" | "sea-surface" | "tides" | "optics")) => cut_command(cmd, &args[1..]),
+        Some("sample") => sample_command(&args[1..]),
         _ => Err(USAGE.into()),
     }
+}
+
+/// Prints every channel of a kind at one point of a cut.
+fn sample_command(args: &[String]) -> Result<(), String> {
+    let (positional, grid, _) = parse_many(args)?;
+    let [out, kind, lat, lon] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    let name = kind.to_string_lossy();
+    let kind = Kind::from_name(&name).ok_or_else(|| format!("no kind named {name}"))?;
+    let deg = |p: &PathBuf| {
+        let s = p.to_string_lossy();
+        s.parse::<f64>()
+            .map_err(|_| format!("not a number of degrees: {s}"))
+    };
+    let (lat, lon) = (deg(lat)?, deg(lon)?);
+    let v = water_tiler::probe::sample_point(out, grid, kind, lat, lon)?;
+    for (ch, x) in v.iter().enumerate() {
+        println!("channel {ch}: {x}");
+    }
+    if kind.id == TIDES.id {
+        for (k, c) in CONSTITUENTS.iter().enumerate() {
+            let (re, im) = (v[2 * k], v[2 * k + 1]);
+            println!(
+                "{c}: amplitude {:.2} cm, phase {:.2} degrees",
+                re.hypot(im) * 100.0,
+                im.atan2(re).to_degrees().rem_euclid(360.0)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Reads one dataset and writes its kind's base level tiles.
+fn cut_command(cmd: &str, args: &[String]) -> Result<(), String> {
+    let mut rest = Vec::new();
+    let mut region = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--box" {
+            let v = it.next().ok_or(USAGE)?;
+            region = Some(Region::parse(v).map_err(|e| e.to_string())?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let (positional, grid, opts) = parse_many(&rest)?;
+    let [input, out] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    let start = Instant::now();
+    let e = |e: water_tiler::source::SourceError| e.to_string();
+    let (kind, src): (&Kind, SourceGrid) = match cmd {
+        "geoid" => (
+            &GEOID,
+            geoid::read(input, geoid::Layout::EGM2008_2_5).map_err(e)?,
+        ),
+        "sea-surface" => (
+            &SEA_SURFACE,
+            sea_surface::read(input, sea_surface::Layout::DTU21_1MIN).map_err(e)?,
+        ),
+        "tides" => (
+            &TIDES,
+            tides::read(input, tides::Layout::EOT20, opts.threads).map_err(e)?,
+        ),
+        _ => (
+            &WATER_OPTICS,
+            optics::read(input, optics::Layout::MODIS_4KM, opts.threads).map_err(e)?,
+        ),
+    };
+    println!(
+        "{cmd}: read {} by {} points, {:.2} s",
+        src.rows,
+        src.cols,
+        start.elapsed().as_secs_f64()
+    );
+    let (written, skipped) =
+        cut(out, grid, kind, &src, region.as_ref(), opts.threads).map_err(e)?;
+    println!(
+        "{cmd}: base level: {written} tiles written, {skipped} already present, {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn print_report(what: &str, r: &Report, start: Instant) {
@@ -87,6 +194,14 @@ fn print_report(what: &str, r: &Report, start: Instant) {
 }
 
 fn parse(args: &[String]) -> Result<(PathBuf, Grid, Options), String> {
+    let (positional, grid, opts) = parse_many(args)?;
+    let [dir] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    Ok((dir.clone(), grid, opts))
+}
+
+fn parse_many(args: &[String]) -> Result<(Vec<PathBuf>, Grid, Options), String> {
     let mut positional = Vec::new();
     let mut grid = Grid::WATER;
     let mut opts = Options {
@@ -107,11 +222,8 @@ fn parse(args: &[String]) -> Result<(PathBuf, Grid, Options), String> {
                 let v = it.next().ok_or(USAGE)?;
                 opts.threads = v.parse().map_err(|_| format!("--threads: {v}"))?;
             }
-            _ => positional.push(a),
+            _ => positional.push(PathBuf::from(a)),
         }
     }
-    let [dir] = positional[..] else {
-        return Err(USAGE.into());
-    };
-    Ok((PathBuf::from(dir), grid, opts))
+    Ok((positional, grid, opts))
 }

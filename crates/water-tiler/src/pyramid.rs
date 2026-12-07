@@ -224,11 +224,32 @@ pub fn write_base_level<F>(
 where
     F: Fn(u32, u32) -> Tile + Sync,
 {
+    write_base_tiles(out, grid, kind, threads, |_, _| true, make)
+}
+
+/// As [`write_base_level`], but only the base level tiles `(row, col)` for
+/// which `keep(row, col)` holds: a cut of part of the globe. A pyramid is
+/// built by [`finish`] only once every base level tile is there.
+pub fn write_base_tiles<K, F>(
+    out: &Path,
+    grid: Grid,
+    kind: &Kind,
+    threads: usize,
+    keep: K,
+    make: F,
+) -> Result<(u64, u64), PyramidError>
+where
+    K: Fn(u32, u32) -> bool + Sync,
+    F: Fn(u32, u32) -> Tile + Sync,
+{
     let level = grid.base_level(kind.base_level);
     let (mut written, mut skipped) = (0, 0);
     for row in 0..grid.tile_rows(level) {
-        let results = in_columns(grid.tile_cols(level), threads, |col| {
-            write_tile(out, &make(row, col))
+        let cols: Vec<u32> = (0..grid.tile_cols(level))
+            .filter(|&col| keep(row, col))
+            .collect();
+        let results = in_columns(cols.len() as u32, threads, |i| {
+            write_tile(out, &make(row, cols[i as usize]))
         });
         for r in results {
             if r?.1 {
