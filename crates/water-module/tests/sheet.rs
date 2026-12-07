@@ -12,8 +12,7 @@ use gx_core::sheet::{
 use gx_core::validate::LayerKind;
 use gx_core::validate_for_kind;
 use water_module::cli::Store;
-use water_module::sheet::Grids;
-use water_module::{compile, fixture, sources};
+use water_module::{compile, fixture, sources, states};
 
 fn key(s: &str) -> SurfaceKey {
     match s.parse().unwrap() {
@@ -152,16 +151,17 @@ fn listed_sources_cover_every_read_and_answers_validate() {
     for k in keys {
         let sk = key(k);
         let frame = fixture::frame();
-        // The module's own listing (every fine tile of the region).
-        let ids = sources(&frame, &Grids::REAL, None, &ChunkKey::Surface(sk));
+        // The module's own listing over the compiled map.
+        let ids = sources(&frame, states::compiled(), &ChunkKey::Surface(sk));
         let tiles = fixture::tiles(&ids);
         let a = compile(
             &frame,
+            states::compiled(),
             &ChunkKey::Surface(sk),
             tiles.iter().map(|(i, b)| (*i, b.as_slice())),
         )
         .unwrap_or_else(|e| panic!("{k}: {e}"));
-        // The stored tiles only, as the state map lists them.
+        // Through the command line's fixture store.
         let b = bytes(&sk);
         assert_eq!(a, b, "{k}");
         assert_eq!(validate_for_kind(k, &a, LayerKind::Sheet), Ok(()), "{k}");

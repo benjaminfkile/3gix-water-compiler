@@ -8,30 +8,32 @@
 //! times the remote sensing reflectance of the band, clamped to 0 and 1
 //! ([`ocean_albedo`]); the extinction is
 //! `k = k_w + m (K - K_w490)`, clamped below at `k_w` ([`ocean_extinction`]),
-//! where `K` is the sampled diffuse attenuation at 490 nm. The spectral
-//! relation is Austin and Petzold (1986), "Spectral dependence of the
-//! diffuse attenuation coefficient of light in ocean waters", Optical
-//! Engineering 25(3): the ratios `m` ([`M`]) are their Table values at the
-//! band centers; the pure sea water attenuations `k_w` ([`K_W`]) and
-//! `K_w490` ([`K_W490`]) are those of Smith and Baker (1981), absorption
-//! plus half the scattering, which Austin and Petzold's relation is used
-//! with. These nine numbers are reviewed in session.
+//! where `K` is the sampled diffuse attenuation at 490 nm. The relation
+//! and all seven numbers are Austin and Petzold's own: "Spectral dependence
+//! of the diffuse attenuation coefficient of light in ocean waters",
+//! Optical Engineering 25(3) (1986), Table 4, read from the 1984 SPIE
+//! printing reproduced in SIO Ref. 87-18: the ratios `m` ([`M`]) and their
+//! pure water attenuations `k_w` ([`K_W`]) at the band centers, and
+//! `K_w490` ([`K_W490`]).
+//!
+//! Limit: the paper gives the relation for an attenuation at 490 nm below
+//! 0.16 per meter. Above that the module still applies it.
 //!
 //! At lake and river vertices: [`FRESH_ALBEDO`] and [`FRESH_EXTINCTION`],
 //! placeholders until fresh water has measured optics.
 
 use gx_core::detmath;
 
-/// `m` per band (650, 550, 450 nm): Austin and Petzold (1986).
-pub const M: [f64; 3] = [0.30, 0.46, 1.19];
+/// `m` per band (650, 550, 450 nm): Austin and Petzold, Table 4.
+pub const M: [f64; 3] = [0.7300, 0.5860, 1.4158];
 
-/// Diffuse attenuation of pure sea water per band (650, 550, 450 nm), per
-/// meter: Smith and Baker (1981), `a + b / 2`.
-pub const K_W: [f64; 3] = [0.350, 0.0648, 0.0170];
+/// Diffuse attenuation of pure water per band (650, 550, 450 nm), per
+/// meter: Austin and Petzold, Table 4.
+pub const K_W: [f64; 3] = [0.3559, 0.0640, 0.0176];
 
-/// Diffuse attenuation of pure sea water at 490 nm, per meter: Smith and
-/// Baker (1981), `a + b / 2`.
-pub const K_W490: f64 = 0.0166;
+/// Diffuse attenuation of pure water at 490 nm, per meter: Austin and
+/// Petzold.
+pub const K_W490: f64 = 0.0224;
 
 /// Albedo of lake and river water per band, long to short. A placeholder
 /// (a clear lake) until fresh water has measured optics.

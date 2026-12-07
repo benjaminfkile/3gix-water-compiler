@@ -11,8 +11,7 @@ use std::process::ExitCode;
 use gx_core::key::ChunkKey;
 use gx_core::sha256::{sha256, to_hex};
 use water_module::cli::{describe, key_at, radians, tide_at, Store};
-use water_module::sheet::Grids;
-use water_module::{compile, conformance, fixture, sources};
+use water_module::{compile, conformance, fixture, sources, states};
 
 const USAGE: &str = "usage:
   water-module sources KEY
@@ -22,12 +21,18 @@ const USAGE: &str = "usage:
   water-module tide LAT_DEG LON_DEG UNIX_SECONDS (--fixture | --tiles DIR)
   water-module bench RUNS KEY... (--fixture | --tiles DIR)
   water-module conformance DIR
+  water-module fixture-state FILE
 
-sources lists what the module's gx_sources lists (the real grids, every
-fine tile of the region). --tiles DIR reads a directory water-tiler wrote
-(its tiles/ layout; the grids are its state map's) and lists only the
-fine tiles its state map stores. --fixture uses the synthetic fixture
-tiles on the real grids.
+sources lists what the module's gx_sources lists: over the compiled state
+map (data/fine-state.3gwm), only the fine tiles it stores, and nothing for
+a key whose fine tiles are all dry. --tiles DIR reads a directory
+water-tiler wrote (its tiles/ layout) over the directory's own state map
+tiles/fine/state.3gwm instead of the compiled one (the grids are its), and
+says so. --fixture uses the synthetic fixture tiles on the real grids over
+the compiled map.
+
+fixture-state writes the fixture world's state map on the real grids, the
+committed data/fine-state.3gwm.
 
 bench times what gx_compile does for each key (decode the tile bytes,
 compile, encode), RUNS times, and prints the median, minimum, and maximum
@@ -52,7 +57,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match cmd.as_str() {
         "sources" => {
             let key = parse_key(args.get(1))?;
-            for id in sources(&fixture::frame(), &Grids::REAL, None, &key) {
+            for id in sources(&fixture::frame(), states::compiled(), &key) {
                 println!("{id:#018x}");
             }
             Ok(())
@@ -60,6 +65,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "compile" | "describe" => {
             let key = parse_key(args.get(1))?;
             let store = store(&args[2..])?;
+            eprintln!("{}", store.note());
             if cmd == "describe" {
                 println!("{}", describe(&store, &key)?);
                 return Ok(());
@@ -89,11 +95,16 @@ fn run(args: &[String]) -> Result<(), String> {
             let lon = number(args.get(2))?;
             let t = number(args.get(3))?;
             let store = store(&args[4..])?;
+            eprintln!("{}", store.note());
             let h = tide_at(&store, radians(lat), radians(lon), t)?;
             println!("{h:.4}");
             Ok(())
         }
         "bench" => bench(&args[1..]),
+        "fixture-state" => {
+            let out = args.get(1).ok_or(USAGE)?;
+            std::fs::write(out, fixture::state_map().encode()).map_err(|e| format!("{out}: {e}"))
+        }
         "conformance" => {
             let dir = PathBuf::from(args.get(1).ok_or(USAGE)?);
             conformance::write(&dir)
@@ -114,13 +125,12 @@ fn bench(args: &[String]) -> Result<(), String> {
         .position(|a| a.starts_with("--"))
         .unwrap_or(args.len());
     let store = store(&args[opts..])?;
+    println!("{}", store.note());
+    let states = store.states()?;
     let frame = fixture::frame();
     for k in &args[1..opts] {
         let key = parse_key(Some(k))?;
-        let ids = match &key {
-            ChunkKey::Surface(s) => store.sources(s)?,
-            _ => Vec::new(),
-        };
+        let ids = sources(&frame, &states, &key);
         let encoded = store.read(&ids)?;
         let mut times = Vec::with_capacity(runs);
         let mut out = Vec::new();
@@ -128,6 +138,7 @@ fn bench(args: &[String]) -> Result<(), String> {
             let start = std::time::Instant::now();
             out = compile(
                 &frame,
+                &states,
                 &key,
                 encoded.iter().map(|(id, b)| (*id, b.as_slice())),
             )?;

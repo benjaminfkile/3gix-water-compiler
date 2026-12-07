@@ -9,7 +9,7 @@
 //! `NAME.input-list.bin` (the input list `gx_inputs` returns: always
 //! empty), `NAME.tiles.bin` (the tile bytes passed to `gx_compile`: the
 //! fixture tiles of [`crate::fixture`] for exactly the ids `gx_sources`
-//! returns), `NAME.inputs.bin` (the input bytes passed to `gx_compile`: the
+//! returns over the compiled state map, none for a dry tile), `NAME.inputs.bin` (the input bytes passed to `gx_compile`: the
 //! frame record alone), and `NAME.sha256` (lowercase hex of the expected
 //! answer), plus `index.json` saying what each covers. The core
 //! determinism harness runs the built module over them through module ABI

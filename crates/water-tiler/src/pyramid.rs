@@ -513,10 +513,6 @@ pub fn finish(out: &Path, grid: Grid, opts: Options) -> Result<Report, PyramidEr
         }
     }
     for e in entries.values() {
-        // The fine state map is a source tile of no level.
-        if e.id == water_tiles::state::STATE_ID {
-            continue;
-        }
         let key = match FineKey::from_id(e.id) {
             Some(f) => TileKey {
                 kind: 0,

@@ -5,9 +5,10 @@
 //! cuts), at the paths it uses: `tiles/{kind}/{level}/{row}/{col}.3gwc`
 //! for coarse tiles, `tiles/fine/{level}/{row}/{col}.3gwf` for fine tiles,
 //! and `tiles/fine/state.3gwm` for the state map; or from the fixture
-//! ([`crate::fixture`]). A directory's grids are its state map's
-//! ([`Grids::of_states`]), so a small synthetic grid works as the real one
-//! does.
+//! ([`crate::fixture`]). A directory is read over its own state map, not
+//! the compiled one ([`crate::states`]), and its grids are that map's
+//! ([`Grids::of_states`]), so any cut and a small synthetic grid work as
+//! the real one does. The fixture is read over the compiled map.
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -52,10 +53,11 @@ impl Store {
             .join(format!("{col}.{ext}"))
     }
 
-    /// The state map.
+    /// The state map the store's tiles are read over: the compiled one for
+    /// the fixture, the directory's own for a directory.
     pub fn states(&self) -> Result<StateMap, String> {
         match self {
-            Store::Fixture => Ok(fixture::state_map().clone()),
+            Store::Fixture => Ok(crate::states::compiled().clone()),
             Store::Dir(d) => {
                 let p = Store::path(d, STATE_ID);
                 let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -69,15 +71,26 @@ impl Store {
         Grids::of_states(&self.states()?).ok_or_else(|| "the state map has no coarse grid".into())
     }
 
-    /// The sources `key` lists, of the stored tiles only.
+    /// A line saying which state map the store reads, for the output.
+    pub fn note(&self) -> String {
+        match self {
+            Store::Fixture => "state map: the compiled one".to_string(),
+            Store::Dir(d) => format!(
+                "state map: {} (the directory's own, not the compiled one)",
+                Store::path(d, STATE_ID).display()
+            ),
+        }
+    }
+
+    /// The sources `key` lists over [`Store::states`], of the stored tiles
+    /// only.
     pub fn sources(&self, key: &SurfaceKey) -> Result<Vec<u64>, String> {
         let states = self.states()?;
         let grids = Grids::of_states(&states).ok_or("the state map has no coarse grid")?;
-        Ok(sheet::sources(&grids, Some(&states), key))
+        Ok(sheet::sources(&grids, &states, key))
     }
 
-    /// The bytes of the sources with `ids`; a fine tile the directory does
-    /// not hold is left out (the state map says what it holds).
+    /// The bytes of the sources with `ids`.
     pub fn read(&self, ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>, String> {
         match self {
             Store::Fixture => Ok(fixture::tiles(ids)),
@@ -85,32 +98,26 @@ impl Store {
                 let mut out = Vec::new();
                 for &id in ids {
                     let p = Store::path(d, id);
-                    match std::fs::read(&p) {
-                        Ok(b) => out.push((id, b)),
-                        Err(_) if FineKey::from_id(id).is_some() && id != STATE_ID => {}
-                        Err(e) => return Err(format!("{}: {e}", p.display())),
-                    }
+                    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    out.push((id, b));
                 }
                 Ok(out)
             }
         }
     }
 
-    /// The decoded sources of `key`.
-    pub fn sources_of(&self, key: &SurfaceKey) -> Result<Sources, String> {
-        let tiles = self.read(&self.sources(key)?)?;
-        Sources::decode(tiles.iter().map(|(id, b)| (*id, b.as_slice())))
-    }
-
     /// The compiled answer to `key` in the fixture's frame.
     pub fn compile(&self, key: &ChunkKey) -> Result<Vec<u8>, String> {
         let frame = Frame::from_record(&fixture::record()).map_err(|e| e.to_string())?;
-        let ids = match key {
-            ChunkKey::Surface(s) if s.frame_id == frame.frame_id => self.sources(s)?,
-            _ => Vec::new(),
-        };
+        let states = self.states()?;
+        let ids = crate::sources(&frame, &states, key);
         let tiles = self.read(&ids)?;
-        crate::compile(&frame, key, tiles.iter().map(|(id, b)| (*id, b.as_slice())))
+        crate::compile(
+            &frame,
+            &states,
+            key,
+            tiles.iter().map(|(id, b)| (*id, b.as_slice())),
+        )
     }
 }
 
@@ -187,7 +194,9 @@ pub fn describe(store: &Store, key: &ChunkKey) -> Result<String, String> {
 /// stored), summed with the core library's rhythm phases.
 pub fn tide_at(store: &Store, lat: f64, lon: f64, unix_seconds: f64) -> Result<f64, String> {
     let key = key_at(fixture::FRAME_ID, lat, lon, 14);
-    let src = store.sources_of(&key)?;
+    let states = store.states()?;
+    let tiles = store.read(&store.sources(&key)?)?;
+    let src = Sources::decode(&states, tiles.iter().map(|(id, b)| (*id, b.as_slice())))?;
     let (own, _) = Levels::of(&src.grids, &key);
     let terms = sheet::tide_terms(&src.grids, &src.coarse, own.tides, lat, lon)
         .map_err(|e| e.to_string())?;

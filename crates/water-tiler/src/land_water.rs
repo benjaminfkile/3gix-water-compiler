@@ -824,9 +824,9 @@ pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandW
             }
         }
     }
-    let state = write_state(out, &map)?;
-    let state_bytes = state.length;
-    all.push(state);
+    // The state map is written for the module to compile in (the water
+    // module's `data/fine-state.3gwm`), not listed: it is no source tile.
+    let state_bytes = write_state(out, &map)?.length;
     write_entries(out, &all)?;
     Ok(Finished {
         tiles: all.len() as u64,
@@ -837,7 +837,9 @@ pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandW
 }
 
 /// Writes the state map `map` as [`STATE_FILE`] (unless the file already
-/// holds these bytes) and returns its manifest entry, id [`STATE_ID`].
+/// holds these bytes) and returns its hash and length under id
+/// [`STATE_ID`]. The map is not a source tile: [`finish`] leaves it out of
+/// the entries, so it is neither in the manifest nor uploaded.
 pub fn write_state(out: &Path, map: &StateMap) -> Result<Entry, LandWaterError> {
     let bytes = map.encode();
     let hash = sha256(&bytes);
@@ -859,11 +861,11 @@ pub fn read_state(out: &Path) -> Result<StateMap, LandWaterError> {
     StateMap::decode(&bytes).map_err(|e| err(format!("{}: {e}", path.display())))
 }
 
-/// The file of source tile `id` (a fine tile or the state map) under `out`,
-/// or `None` for any other id.
+/// The file of fine source tile `id` under `out`, or `None` for any other
+/// id (the state map's included: it is not a source tile).
 pub fn fine_source_path(out: &Path, id: u64) -> Option<PathBuf> {
     if id == STATE_ID {
-        return Some(out.join(STATE_FILE));
+        return None;
     }
     FineKey::from_id(id).map(|k| fine_tile_path(out, k))
 }

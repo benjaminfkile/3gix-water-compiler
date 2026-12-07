@@ -4,10 +4,11 @@
 //! levels 0 to [`FINE_LEVELS`]` - 1` whose samples are all the same of those
 //! two is never stored; the state map says which tiles are, and what the
 //! others hold. A module may only ask for tiles the source manifest lists
-//! (`client-compute.md` section 5.2) and cannot see the manifest, so the map
-//! is itself a source tile: the tiler writes it as `tiles/fine/state.3gwm`,
-//! lists it in the manifest under [`STATE_ID`], and a module lists it among
-//! its sources and reads it like any tile.
+//! (`client-compute.md` section 5.2) and cannot see the manifest, so a
+//! module compiles the map of the cut it reads into itself: the tiler writes
+//! it as `tiles/fine/state.3gwm` but does not list it in the manifest or
+//! upload it, and the water module carries a copy (its
+//! `data/fine-state.3gwm`). A new cut is a new module version.
 //!
 //! # States
 //!
@@ -49,8 +50,9 @@ pub const VERSION: u16 = 1;
 /// Length of the header in bytes.
 pub const HEADER_LEN: usize = 16;
 
-/// The state map's id in a source manifest: `(1 << 63) | (0xFF << 48)`. No
-/// fine tile has level 255, so it never collides with one.
+/// An id for the state map where tools name it beside tiles (it is in no
+/// source manifest): `(1 << 63) | (0xFF << 48)`. No fine tile has level
+/// 255, so it never collides with one.
 pub const STATE_ID: u64 = FINE_BIT | (0xFF << 48);
 
 /// What a fine tile holds (module documentation, states).

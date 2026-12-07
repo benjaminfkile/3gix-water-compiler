@@ -15,6 +15,7 @@
 //!   returns an empty list; `gx_sources` lists the tiles a surface key
 //!   reads ([`sheet::sources`]); `gx_compile` answers every key
 //!   ([`compile`]).
+//! - [`states`]: the state map of the cut the module reads, compiled in.
 //! - [`frame`]: which frame the module fills, from the frame record.
 //! - [`geodesy`]: the WGS84 ellipsoid and a deterministic inverse tangent.
 //! - [`sheet`](mod@sheet): one surface tile's sheet and the tiles it reads.
@@ -32,11 +33,14 @@
 //! through the rhythms, not through spans), so every output is a function
 //! of the key, the frame record, and the tiles alone.
 //!
-//! The grids come from the data: `gx_sources` lists tiles of the real
-//! grids ([`sheet::Grids::REAL`]); `gx_compile` reads the grids of the
-//! state map it is passed ([`sheet::Grids::of_states`]). `gx_sources` is
-//! not passed the state map, so it lists every fine tile of the region,
-//! stored or not; see the README's known limits.
+//! Which fine tiles exist (W5b brief item 1, `client-compute.md` section
+//! 5.2: a module may only ask for ids the manifest lists): the state map of
+//! the cut is compiled into the module ([`states`]), as the terrain module
+//! compiles its presence map, so a new cut of the fine tiles is a new
+//! module version. `gx_sources` lists only fine tiles the map stores, and
+//! nothing for a key whose fine tiles are all dry; `gx_compile` reads the
+//! same map, so it is given no state map tile. The grids are the map's
+//! ([`sheet::Grids::of_states`]), the real ones for the compiled map.
 
 #![warn(missing_docs)]
 
@@ -50,6 +54,7 @@ pub mod frame;
 pub mod geodesy;
 pub mod optics;
 pub mod sheet;
+pub mod states;
 pub mod tide;
 
 use gx_core::frame_record::{self as record, FrameRecord};
@@ -62,6 +67,7 @@ use gx_module_guest::{gx_module_v2, FramesSlot, Input, ModuleV2, Request, Tiles}
 
 pub use frame::{Frame, FrameError};
 use sheet::{Grids, Sources};
+use water_tiles::state::StateMap;
 
 /// The water module (`client-compute.md` sections 4.1 and 10).
 ///
@@ -71,26 +77,27 @@ use sheet::{Grids, Sources};
 /// reason.
 pub struct WaterModule;
 
-/// The tiles `key` reads in `frame` on `grids`: the surface keys of the
-/// frame only (see [`sheet::sources`]).
-pub fn sources(
-    frame: &Frame,
-    grids: &Grids,
-    states: Option<&water_tiles::state::StateMap>,
-    key: &ChunkKey,
-) -> Vec<u64> {
-    match key {
-        ChunkKey::Surface(s) if s.frame_id == frame.frame_id => sheet::sources(grids, states, s),
+/// The tiles `key` reads in `frame` over the state map `states` (the
+/// module's own is [`states::compiled`]): the surface keys of the frame
+/// only (see [`sheet::sources`]).
+pub fn sources(frame: &Frame, states: &StateMap, key: &ChunkKey) -> Vec<u64> {
+    match (key, Grids::of_states(states)) {
+        (ChunkKey::Surface(s), Some(g)) if s.frame_id == frame.frame_id => {
+            sheet::sources(&g, states, s)
+        }
         _ => Vec::new(),
     }
 }
 
-/// The answer to `key` in `frame` from the passed tiles `(id, bytes)`
-/// (see the crate documentation).
+/// The answer to `key` in `frame` from the passed tiles `(id, bytes)` over
+/// the state map `states` (see the crate documentation). A surface key
+/// whose fine tiles are all dry is the empty sheet tile, read from the map
+/// alone.
 pub fn compile<'a>(
     frame: &Frame,
+    states: &StateMap,
     key: &ChunkKey,
-    tiles: impl Iterator<Item = (u64, &'a [u8])> + Clone,
+    tiles: impl Iterator<Item = (u64, &'a [u8])>,
 ) -> Result<Vec<u8>, String> {
     match key {
         ChunkKey::Registry => Ok(registry::encode(&Registry::empty())),
@@ -101,7 +108,12 @@ pub fn compile<'a>(
             Ok(matter::encode(&s, Compression::None))
         }
         ChunkKey::Surface(s) if s.frame_id == frame.frame_id => {
-            let src = Sources::decode(tiles)?;
+            let grids = Grids::of_states(states)
+                .ok_or_else(|| "the state map's grid has no coarse grid".to_string())?;
+            if !sheet::region(&grids, states, s).wet {
+                return Ok(gx_core::sheet::encode_empty(s));
+            }
+            let src = Sources::decode(states, tiles)?;
             sheet::encode(s, &src).map_err(|e| e.to_string())
         }
         ChunkKey::Surface(s) => Ok(gx_core::sheet::encode_empty(s)),
@@ -117,11 +129,12 @@ impl ModuleV2 for WaterModule {
         Vec::new()
     }
 
-    /// The tiles the request's surface key reads on the real grids; none
-    /// for every other key and for records that do not describe the frame.
+    /// The tiles the request's surface key reads over the compiled state
+    /// map; none for every other key and for records that do not describe
+    /// the frame.
     fn sources(req: &Request, frames: &[FrameRecord]) -> Vec<u64> {
         match Frame::from_records(frames) {
-            Ok(f) => sources(&f, &Grids::REAL, None, &req.key),
+            Ok(f) => sources(&f, states::compiled(), &req.key),
             Err(_) => Vec::new(),
         }
     }
@@ -139,6 +152,7 @@ impl ModuleV2 for WaterModule {
         let frame = Frame::from_records(frames).map_err(|e| format!("{}: {e}", req.key))?;
         compile(
             &frame,
+            states::compiled(),
             &req.key,
             tiles.as_slice().iter().map(|t| (t.id, t.bytes)),
         )

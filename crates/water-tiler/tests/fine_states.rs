@@ -393,10 +393,9 @@ fn small_grid_pyramid_and_state_map() {
     let manifest = decode(&fs::read(a.join("manifest.bin")).unwrap()).unwrap();
     let entries = read_entries(&a.join(FINE_ENTRIES_FILE)).unwrap();
     assert_eq!(manifest.entries().len(), entries.len());
-    let (sha, len) = manifest.lookup(STATE_ID).unwrap();
-    let state_bytes = fs::read(a.join(STATE_FILE)).unwrap();
-    assert_eq!(len, state_bytes.len() as u64);
-    assert_eq!(sha, gx_core::sha256::sha256(&state_bytes));
+    // The state map is written but is not a source tile.
+    assert!(manifest.lookup(STATE_ID).is_none());
+    assert!(a.join(STATE_FILE).exists());
 
     // The state map round trips and is of the small grid.
     let map = read_state(&a).unwrap();
@@ -497,7 +496,7 @@ fn synth_builds_a_whole_small_fine_pyramid() {
     let map = read_state(&a).unwrap();
     let entries = read_entries(&a.join(FINE_ENTRIES_FILE)).unwrap();
     let ids: std::collections::BTreeSet<u64> = entries.iter().map(|e| e.id).collect();
-    assert!(ids.contains(&STATE_ID));
+    assert!(!ids.contains(&STATE_ID));
     let t = read_fine(
         &a,
         FineKey {

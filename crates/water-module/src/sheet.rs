@@ -44,8 +44,8 @@ use gx_core::surface::{ellipsoid_point, vertex_direction, TILE_QUADS};
 use water_tiles::coarse::{
     optics as channel, tide_channel, TileKey, SEA_SURFACE, TIDES, WATER_OPTICS,
 };
-use water_tiles::fine::{self, class, FineKey, FineSample, FineTile};
-use water_tiles::state::{StateMap, TileState, STATE_ID};
+use water_tiles::fine::{self, class, FineKey, FineSample, FineTile, FINE_LEVELS};
+use water_tiles::state::{StateMap, TileState};
 use water_tiles::{bilinear, level_for, tiles_for_region, Grid, Tile, TileError};
 
 use crate::geodesy::{atan2, A, B};
@@ -88,10 +88,12 @@ impl Grids {
     }
 }
 
-/// The decoded source tiles of one request.
-pub struct Sources {
-    /// The state map.
-    pub states: StateMap,
+/// The decoded source tiles of one request, over the state map of the
+/// cut they come from.
+pub struct Sources<'m> {
+    /// The state map: the module's own ([`crate::states`]), or a
+    /// directory's on the command line.
+    pub states: &'m StateMap,
     /// The grids of [`Sources::states`].
     pub grids: Grids,
     /// The stored fine tiles, by id.
@@ -100,27 +102,18 @@ pub struct Sources {
     pub coarse: BTreeMap<u64, Tile>,
 }
 
-impl Sources {
-    /// Decodes the tiles passed to `gx_compile`. The state map must be
-    /// among them; fine tiles the map says are not stored are skipped
-    /// undecoded.
+impl<'m> Sources<'m> {
+    /// Decodes the tiles passed to `gx_compile` over `states`. Fine tiles
+    /// the map says are not stored are skipped undecoded.
     pub fn decode<'a>(
-        tiles: impl Iterator<Item = (u64, &'a [u8])> + Clone,
-    ) -> Result<Sources, String> {
-        let bytes = tiles
-            .clone()
-            .find(|(id, _)| *id == STATE_ID)
-            .map(|(_, b)| b)
-            .ok_or_else(|| "the state map was not passed".to_string())?;
-        let states = StateMap::decode(bytes).map_err(|e| e.to_string())?;
-        let grids = Grids::of_states(&states)
+        states: &'m StateMap,
+        tiles: impl Iterator<Item = (u64, &'a [u8])>,
+    ) -> Result<Sources<'m>, String> {
+        let grids = Grids::of_states(states)
             .ok_or_else(|| "the state map's grid has no coarse grid".to_string())?;
         let mut fine_tiles = BTreeMap::new();
         let mut coarse = BTreeMap::new();
         for (id, b) in tiles {
-            if id == STATE_ID {
-                continue;
-            }
             if let Some(k) = FineKey::from_id(id) {
                 if states.state_of(k) == TileState::Stored {
                     fine_tiles.insert(id, FineTile::decode_id(id, b).map_err(|e| e.to_string())?);
@@ -234,27 +227,84 @@ pub fn bounds(key: &SurfaceKey) -> (f64, f64, f64, f64) {
     )
 }
 
-/// The source tiles a surface key reads, ascending and unique: the state
-/// map, the fine tiles of the tile's and the parent's fine levels that may
-/// be stored (every one of the box when `states` is `None`, the stored
-/// ones of `states` otherwise), and the coarse tiles of kinds 2, 3, and 4
-/// the samples read. The caller checks the frame.
-pub fn sources(grids: &Grids, states: Option<&StateMap>, key: &SurfaceKey) -> Vec<u64> {
-    let (la0, la1, lo0, lo1) = bounds(key);
-    let (own, par) = Levels::of(grids, key);
-    let mut ids = vec![STATE_ID];
-    for level in [own.fine, par.fine] {
-        match states {
-            Some(m) => ids.extend(fine::tiles_for_region(m, level, la0, la1, lo0, lo1)),
-            None => ids.extend(
-                grids
-                    .fine
-                    .tiles_for_region(0, level, la0, la1, lo0, lo1)
-                    .into_iter()
-                    .map(|id| FineKey::from_grid_key(TileKey::from_id(id)).id()),
-            ),
+/// The uniform state of fine tile `(row, col)` of `level` as far as the
+/// map tells: from the map on the levels it holds, and on coarser levels
+/// the parent rule ([`TileState::parent`]) over the tile's descendants on
+/// the coarsest level the map holds (a tile built only from all dry tiles
+/// is all dry, though it is stored). Outside the grid: stored.
+pub fn uniform_state(states: &StateMap, level: u8, row: u32, col: u32) -> TileState {
+    let top = FINE_LEVELS - 1;
+    if level <= top {
+        return states.state(level, row, col);
+    }
+    let g = states.grid();
+    let (rows, cols) = (g.tile_rows(top), g.tile_cols(top));
+    let n = 1u32 << (level - top).min(31);
+    let (r0, c0) = (row.saturating_mul(n), col.saturating_mul(n));
+    if r0 >= rows || c0 >= cols {
+        return TileState::Stored;
+    }
+    let mut first: Option<TileState> = None;
+    for r in r0..r0.saturating_add(n).min(rows) {
+        for c in c0..c0.saturating_add(n).min(cols) {
+            let s = states.state(top, r, c);
+            match first {
+                _ if s == TileState::Stored => return TileState::Stored,
+                None => first = Some(s),
+                Some(f) if f != s => return TileState::Stored,
+                Some(_) => {}
+            }
         }
     }
+    first.unwrap_or(TileState::Stored)
+}
+
+/// What the state map says of the fine tiles a surface key samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// The stored fine tiles of the tile's and the parent's fine levels,
+    /// ascending and unique.
+    pub fine: Vec<u64>,
+    /// Whether any of those tiles may hold water: false when every one is
+    /// all dry ([`uniform_state`]), and then the key is the empty sheet
+    /// tile and reads nothing.
+    pub wet: bool,
+}
+
+/// The [`Region`] of `key` on `states` (its grids `grids`).
+pub fn region(grids: &Grids, states: &StateMap, key: &SurfaceKey) -> Region {
+    let (la0, la1, lo0, lo1) = bounds(key);
+    let (own, par) = Levels::of(grids, key);
+    let mut ids = Vec::new();
+    let mut wet = false;
+    for level in [own.fine, par.fine] {
+        for id in grids.fine.tiles_for_region(0, level, la0, la1, lo0, lo1) {
+            let k = FineKey::from_grid_key(TileKey::from_id(id));
+            wet |= uniform_state(states, k.level, k.row, k.col) != TileState::Dry;
+            if states.state_of(k) == TileState::Stored {
+                ids.push(k.id());
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Region { fine: ids, wet }
+}
+
+/// The source tiles a surface key reads, ascending and unique, every one
+/// of them stored according to `states`: nothing when the key's
+/// [`Region`] is all dry; otherwise its stored fine tiles and the coarse
+/// tiles of kinds 2, 3, and 4 the samples read. The map cannot tell a
+/// stored fine tile with sea from one without, so a key that may have
+/// water lists the coarse tiles. The caller checks the frame.
+pub fn sources(grids: &Grids, states: &StateMap, key: &SurfaceKey) -> Vec<u64> {
+    let r = region(grids, states, key);
+    if !r.wet {
+        return Vec::new();
+    }
+    let (la0, la1, lo0, lo1) = bounds(key);
+    let (own, par) = Levels::of(grids, key);
+    let mut ids = r.fine;
     let c = &grids.coarse;
     for (kind, level) in [
         (&SEA_SURFACE, own.sea),
@@ -343,7 +393,7 @@ impl Samples {
             for a in 0..side as i64 {
                 let (lat, lon) = lat_lon(key, first + step * a, first + step * b);
                 places.push((lat, lon));
-                samples.push(fine::sample(level, lat, lon, &src.fine, &src.states)?);
+                samples.push(fine::sample(level, lat, lon, &src.fine, src.states)?);
             }
         }
         let presence = samples.iter().map(|s| byte(s.fraction)).collect();
@@ -593,7 +643,7 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
 
 /// The sheet tile bytes of `key`: [`tile`] encoded with zstd, or the empty
 /// sheet tile.
-pub fn encode(key: &SurfaceKey, src: &Sources) -> Result<Vec<u8>, TileError> {
+pub fn encode(key: &SurfaceKey, src: &Sources<'_>) -> Result<Vec<u8>, TileError> {
     Ok(match tile(key, src)? {
         Some(t) => sheet::encode(&t, Compression::Zstd),
         None => sheet::encode_empty(key),
