@@ -1,0 +1,10 @@
+[package]
+name = "water-tiles"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "The water compiler's coarse tile container: grid geometry, tile bytes, ids, kinds, bilinear sampling, and the synthetic world, shared by the tiler, the modules, and other compilers."
+
+[dependencies]
+gx-core = { workspace = true }
+zstd = { workspace = true }
