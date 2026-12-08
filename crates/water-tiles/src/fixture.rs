@@ -76,6 +76,15 @@ pub fn world_si(kind: &Kind, u: f64, v: f64, out: &mut [f64]) {
             out[4] = 0.002 + 0.008 * bump(v + u);
             out[5] = valid;
         }
+        5 => {
+            // Made-up yearly terms of a signed amount, meters.
+            out[0] = 1.2 * bump(2.0 * u + v) - 0.4;
+            out[1] = 0.9 * bump(u + 2.0 * v) - 0.45;
+            out[2] = 0.6 * bump(3.0 * u - v) - 0.3;
+            out[3] = 0.2 * bump(u + v + 0.2) - 0.1;
+            out[4] = 0.15 * bump(2.0 * u + 3.0 * v) - 0.07;
+            out[5] = valid;
+        }
         _ => unreachable!("every kind of the table has a world"),
     }
 }

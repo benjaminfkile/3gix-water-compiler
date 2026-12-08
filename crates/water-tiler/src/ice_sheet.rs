@@ -23,7 +23,9 @@
 //! # Projection
 //!
 //! [`project`] is the ellipsoidal polar stereographic projection with a
-//! standard parallel (Snyder, Map Projections: A Working Manual, equations
+//! standard parallel, on the ellipsoid and with the angles of a [`Polar`]
+//! (the two sheets and the two grids of the sea ice record,
+//! [`crate::sea_ice`]) (Snyder, Map Projections: A Working Manual, equations
 //! 21-33, 21-34, 15-9, 14-15), the south one by the sign changes Snyder
 //! gives. It uses only `+`, `-`, `*`, `/`, `sqrt`, and the core library's
 //! deterministic `sin`, `cos`, and `exp`: the power in equation 15-9 is of
@@ -92,22 +94,88 @@ impl Sheet {
         }
     }
 
-    /// The latitude of true scale, radians, as a positive angle from the
-    /// equator toward the sheet's pole.
-    fn true_scale(self) -> f64 {
+    /// The projection of the sheet's grid.
+    pub const fn projection(self) -> Polar {
         match self {
-            Sheet::South => 71.0 * DEG,
-            Sheet::North => 70.0 * DEG,
+            Sheet::South => Polar::BEDMACHINE_SOUTH,
+            Sheet::North => Polar::BEDMACHINE_NORTH,
         }
     }
+}
 
+/// A polar stereographic projection with a standard parallel: its
+/// ellipsoid, its pole, and its two angles (module documentation,
+/// projection).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Polar {
+    /// Semi-major axis of the ellipsoid, meters.
+    pub a: f64,
+    /// The square of the ellipsoid's eccentricity.
+    pub e2: f64,
+    /// Whether the projection is centered on the south pole.
+    pub south: bool,
+    /// The latitude of true scale, radians, as a positive angle from the
+    /// equator toward the projection's pole.
+    pub true_scale: f64,
     /// The central meridian, radians.
-    fn central_meridian(self) -> f64 {
-        match self {
-            Sheet::South => 0.0,
-            Sheet::North => -45.0 * DEG,
-        }
-    }
+    pub central_meridian: f64,
+}
+
+/// The square of the WGS84 eccentricity, `F (2 - F)`.
+const E2: f64 = F * (2.0 - F);
+
+/// The semi-major axis of the ellipsoid of the NSIDC grids (Hughes 1980),
+/// meters.
+pub const NSIDC_A: f64 = 6_378_273.0;
+
+/// The semi-minor axis of the ellipsoid of the NSIDC grids, meters.
+pub const NSIDC_B: f64 = 6_356_889.449;
+
+/// The square of the eccentricity of the NSIDC ellipsoid, `1 - b^2 / a^2`.
+const NSIDC_E2: f64 = 1.0 - (NSIDC_B * NSIDC_B) / (NSIDC_A * NSIDC_A);
+
+impl Polar {
+    /// BedMachine Antarctica: WGS84, south, true scale at 71 S, central
+    /// meridian 0.
+    pub const BEDMACHINE_SOUTH: Polar = Polar {
+        a: A,
+        e2: E2,
+        south: true,
+        true_scale: 71.0 * DEG,
+        central_meridian: 0.0,
+    };
+
+    /// BedMachine Greenland: WGS84, north, true scale at 70 N, central
+    /// meridian 45 W.
+    pub const BEDMACHINE_NORTH: Polar = Polar {
+        a: A,
+        e2: E2,
+        south: false,
+        true_scale: 70.0 * DEG,
+        central_meridian: -45.0 * DEG,
+    };
+
+    /// The NSIDC north polar stereographic grid of the sea ice record: the
+    /// Hughes 1980 ellipsoid (semi-major axis 6,378,273 m, semi-minor axis
+    /// 6,356,889.449 m), true scale at 70 N, central meridian 45 W.
+    pub const NSIDC_NORTH: Polar = Polar {
+        a: NSIDC_A,
+        e2: NSIDC_E2,
+        south: false,
+        true_scale: 70.0 * DEG,
+        central_meridian: -45.0 * DEG,
+    };
+
+    /// The NSIDC south polar stereographic grid of the sea ice record: the
+    /// same ellipsoid as [`Polar::NSIDC_NORTH`], true scale at 70 S, central
+    /// meridian 0.
+    pub const NSIDC_SOUTH: Polar = Polar {
+        a: NSIDC_A,
+        e2: NSIDC_E2,
+        south: true,
+        true_scale: 70.0 * DEG,
+        central_meridian: 0.0,
+    };
 }
 
 /// Radians per degree.
@@ -149,24 +217,23 @@ fn m_of(phi: f64, e2: f64) -> f64 {
 }
 
 /// The projected `(x, y)` in meters of geodetic latitude `lat` and
-/// longitude `lon` (radians) on the grid of `sheet` (module documentation,
-/// projection). A latitude at the other pole gives infinite coordinates.
-pub fn project(sheet: Sheet, lat: f64, lon: f64) -> (f64, f64) {
-    let e2 = F * (2.0 - F);
+/// longitude `lon` (radians) by the projection `p` (module documentation,
+/// projection). Latitude and longitude are used as given, on `p`'s
+/// ellipsoid. A latitude at the other pole gives infinite coordinates.
+pub fn project(p: &Polar, lat: f64, lon: f64) -> (f64, f64) {
+    let e2 = p.e2;
     let e = e2.sqrt();
-    let dl = lon - sheet.central_meridian();
+    let dl = lon - p.central_meridian;
     // Snyder: the south form is the north one with the signs of latitude,
     // longitude, x, and y changed.
-    let (phi, dl) = match sheet {
-        Sheet::North => (lat, dl),
-        Sheet::South => (-lat, -dl),
-    };
-    let pc = sheet.true_scale();
-    let rho = A * m_of(pc, e2) * t_of(phi, e) / t_of(pc, e);
+    let (phi, dl) = if p.south { (-lat, -dl) } else { (lat, dl) };
+    let pc = p.true_scale;
+    let rho = p.a * m_of(pc, e2) * t_of(phi, e) / t_of(pc, e);
     let (x, y) = (rho * detmath::sin(dl), -rho * detmath::cos(dl));
-    match sheet {
-        Sheet::North => (x, y),
-        Sheet::South => (-x, -y),
+    if p.south {
+        (-x, -y)
+    } else {
+        (x, y)
     }
 }
 
@@ -301,7 +368,7 @@ impl IceSheet {
     /// What lies at latitude `lat` and longitude `lon` (radians), or `None`
     /// outside the grid (module documentation, sampling).
     pub fn sample(&self, lat: f64, lon: f64) -> Option<IceSample> {
-        let (x, y) = project(self.sheet, lat, lon);
+        let (x, y) = project(&self.sheet.projection(), lat, lon);
         // Fractional column and row of the cell centers.
         let fx = (x - self.x0) / self.step;
         let fy = (self.y0 - y) / self.step;
@@ -360,7 +427,7 @@ fn rho_at(sheet: Sheet, phi: f64) -> f64 {
         Sheet::North => phi * DEG,
         Sheet::South => -phi * DEG,
     };
-    let (x, y) = project(sheet, lat, 0.0);
+    let (x, y) = project(&sheet.projection(), lat, 0.0);
     (x * x + y * y).sqrt()
 }
 

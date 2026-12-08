@@ -23,7 +23,7 @@
 use core::f64::consts::PI;
 
 use gx_core::detmath;
-use water_tiles::coarse::CONSTITUENTS;
+use water_tiles::coarse::{sea_ice, CONSTITUENTS};
 
 /// Rhythms a tile with ocean carries.
 pub const RHYTHMS: usize = 16;
@@ -55,8 +55,16 @@ const fn c(name: &'static str, degrees_per_hour: f64, argument: [f64; 5]) -> Con
 /// The constituents in ascending rate (rhythm order), `argument` as
 /// `[s, h, p, p1, constant]`.
 pub const TABLE: [Constituent; RHYTHMS] = [
-    c("SA", 0.0410686, [0.0, 1.0, 0.0, 0.0, 0.0]),
-    c("SSA", 0.0821373, [0.0, 2.0, 0.0, 0.0, 0.0]),
+    c(
+        "SA",
+        sea_ice::W1_DEGREES_PER_HOUR,
+        [0.0, 1.0, 0.0, 0.0, 0.0],
+    ),
+    c(
+        "SSA",
+        sea_ice::W2_DEGREES_PER_HOUR,
+        [0.0, 2.0, 0.0, 0.0, 0.0],
+    ),
     c("MM", 0.5443747, [1.0, 0.0, -1.0, 0.0, 0.0]),
     c("MF", 1.0980331, [2.0, 0.0, 0.0, 0.0, 0.0]),
     c("Q1", 13.3986609, [-3.0, 1.0, 1.0, 0.0, -90.0]),
@@ -88,7 +96,7 @@ pub fn mean_longitudes() -> [f64; 4] {
 impl Constituent {
     /// The rate, radians per second.
     pub fn rate(&self) -> f64 {
-        self.degrees_per_hour * (PI / 180.0) / 3600.0
+        sea_ice::radians_per_second(self.degrees_per_hour)
     }
 
     /// The equilibrium argument `V` at the Unix epoch, degrees reduced to

@@ -22,6 +22,8 @@
 //!   samples in the band cut (W2b brief items 2 and 3).
 //! - [`ice_sheet`]: the BedMachine ice sheets, their projection and their
 //!   reader (W3a brief item 3).
+//! - [`sea_ice`]: the yearly terms of sea ice from the NOAA/NSIDC
+//!   concentration record, read and cut (W3c brief items 2 to 5).
 //! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
@@ -33,6 +35,7 @@ pub mod land_water;
 pub mod optics;
 pub mod probe;
 pub mod pyramid;
+pub mod sea_ice;
 pub mod sea_surface;
 pub mod source;
 pub mod synth;

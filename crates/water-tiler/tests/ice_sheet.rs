@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ndarray::Array2;
-use water_tiler::ice_sheet::{project, IceSheet, Sheet, A, F};
+use water_tiler::ice_sheet::{project, IceSheet, Polar, Sheet, A, F};
 use water_tiles::fine::class;
 
 fn tmp(name: &str) -> PathBuf {
@@ -28,10 +28,32 @@ fn projection_matches_the_table() {
         (Sheet::North, 70.0, -45.0, 0.000, -2187927.649),
     ];
     for (sheet, lat, lon, x, y) in table {
-        let (px, py) = project(sheet, lat.to_radians(), lon.to_radians());
+        let (px, py) = project(&sheet.projection(), lat.to_radians(), lon.to_radians());
         assert!(
             (px - x).abs() < 1e-3 && (py - y).abs() < 1e-3,
             "{sheet:?} {lat} {lon}: {px:.4} {py:.4}"
+        );
+    }
+}
+
+#[test]
+fn projection_of_the_sea_ice_grids() {
+    let (n, s) = (Polar::NSIDC_NORTH, Polar::NSIDC_SOUTH);
+    let table = [
+        (n, 70.0f64, -45.0f64, 0.000, -2187973.819),
+        (n, 85.0, 10.0, 443962.486, -310865.880),
+        (n, 60.0, -170.0, -2722231.073, 1906126.718),
+        (n, 75.5, 100.25, 899955.294, 1297280.196),
+        (s, -70.0, 0.0, 0.000, 2187973.819),
+        (s, -85.0, 10.0, 94113.513, 533744.256),
+        (s, -60.0, -170.0, -577072.924, -3272743.180),
+        (s, -75.5, 100.25, 1553680.115, -280951.132),
+    ];
+    for (p, lat, lon, x, y) in table {
+        let (px, py) = project(&p, lat.to_radians(), lon.to_radians());
+        assert!(
+            (px - x).abs() < 1e-3 && (py - y).abs() < 1e-3,
+            "{lat} {lon}: {px:.4} {py:.4}"
         );
     }
 }
@@ -98,7 +120,7 @@ fn projection_round_the_edge_of_each_grid() {
                 (x1, y0 + u * (y1 - y0)),
             ] {
                 let (lat, lon) = inverse(sheet, x, y);
-                let (px, py) = project(sheet, lat, lon);
+                let (px, py) = project(&sheet.projection(), lat, lon);
                 assert!(
                     (px - x).abs() < 1e-3 && (py - y).abs() < 1e-3,
                     "{sheet:?} {x} {y}: {px} {py}"

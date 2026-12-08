@@ -140,7 +140,7 @@ pub fn write_geoid(dir: &Path) {
 /// The island's center on the grid, meters.
 fn island() -> (f64, f64) {
     project(
-        Sheet::South,
+        &Sheet::South.projection(),
         (-85.0f64).to_radians(),
         28.125f64.to_radians(),
     )
