@@ -16,7 +16,14 @@
 //! water-tiler lake-depth-index DIR OUT
 //! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
 //! water-tiler ice-sample FILE (south|north) LAT LON
+//! water-tiler glacier SHP DBF RGI_ID
 //! ```
+//!
+//! `glacier` reads one region of the Randolph Glacier Inventory
+//! ([`water_tiler::glaciers`]) and prints one glacier's attributes, the
+//! estimate (`tau`, `h_f`, `h_mean`), its window on level 0 of the fine
+//! grid, the samples inside, `D`, and the largest thickness, to check
+//! against the real files.
 //!
 //! `ice-sample` reads a BedMachine file as the south or the north sheet
 //! ([`water_tiler::ice_sheet`]) and prints the class, top, and thickness
@@ -99,7 +106,8 @@ const USAGE: &str = "usage:
   water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
   water-tiler lake-depth-index DIR OUT
   water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
-  water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG";
+  water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG
+  water-tiler glacier SHP DBF RGI_ID";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -149,6 +157,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("sea-ice") => sea_ice_command(&args[1..]),
         Some("sample") => sample_command(&args[1..]),
         Some("ice-sample") => ice_sample(&args[1..]),
+        Some("glacier") => glacier(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
         Some("land-water-done") => {
             let (args, ice) = take_ice(&args[1..])?;
@@ -451,6 +460,62 @@ fn ice_sample(args: &[String]) -> Result<(), String> {
         ),
     }
     println!("{:.2} s", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn glacier(args: &[String]) -> Result<(), String> {
+    use water_tiler::glaciers::{rasterize, read_region};
+    let [shp, dbf, id] = args else {
+        return Err(USAGE.into());
+    };
+    let start = Instant::now();
+    let all = read_region(&PathBuf::from(shp), &PathBuf::from(dbf)).map_err(|e| e.to_string())?;
+    let area: f64 = all.iter().map(|g| g.area).sum();
+    println!(
+        "{} glaciers, {:.2} km2, read in {:.2} s",
+        all.len(),
+        area / 1e6,
+        start.elapsed().as_secs_f64()
+    );
+    let g = all
+        .iter()
+        .find(|g| g.id == *id)
+        .ok_or_else(|| format!("no glacier {id}"))?;
+    println!(
+        "{}: area {:.4} km2, zmin {} m, zmax {} m, slope {:.4} deg, box W {} S {} E {} N {}, {} rings",
+        g.id,
+        g.area / 1e6,
+        g.zmin,
+        g.zmax,
+        g.slope.to_degrees(),
+        g.bbox[0],
+        g.bbox[1],
+        g.bbox[2],
+        g.bbox[3],
+        g.rings.len()
+    );
+    let start = Instant::now();
+    let r = rasterize(g, &Grid::FINE).map_err(|e| e.to_string())?;
+    let e = r.estimate;
+    println!(
+        "tau {:.0} Pa ({:.4} bar), h_f {:.2} m, h_mean {:.2} m",
+        e.tau,
+        e.tau / 1e5,
+        e.h_f,
+        e.h_mean
+    );
+    let top = r.thickness.iter().fold(0.0f32, |a, &b| a.max(b));
+    println!(
+        "window row {} col {}, {} by {}; {} samples inside; D {:.1} m; largest thickness {:.2} m; {:.2} s",
+        r.row,
+        r.col,
+        r.rows,
+        r.cols,
+        r.inside(),
+        r.largest_distance,
+        top,
+        start.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 
