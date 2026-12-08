@@ -175,6 +175,26 @@ fn region() -> Region {
     }
 }
 
+/// The independent coarser depth: the fraction-weighted mean of the
+/// known depths (not 0) of the samples that are not ocean, 0 when none is
+/// known, at least 1 otherwise.
+fn naive_depth(four: &[Stored; 4]) -> u16 {
+    let known: Vec<&Stored> = four
+        .iter()
+        .filter(|s| s.class != class::OCEAN && s.depth != 0)
+        .collect();
+    let w: f64 = known.iter().map(|s| f64::from(s.fraction)).sum();
+    if w == 0.0 {
+        return 0;
+    }
+    let m = known
+        .iter()
+        .map(|s| f64::from(s.fraction) * f64::from(s.depth))
+        .sum::<f64>()
+        / w;
+    (m.round() as u16).max(1)
+}
+
 /// An independent level 1 sample from four level 0 samples.
 fn naive_coarse(four: [Stored; 4]) -> Stored {
     let fraction = (four.iter().map(|s| f64::from(s.fraction)).sum::<f64>() / 4.0).round() as u8;
@@ -195,7 +215,7 @@ fn naive_coarse(four: [Stored; 4]) -> Stored {
         }
     };
     let surface = mean(&|s| f64::from(s.surface)) as i32;
-    let depth = mean(&|s| f64::from(s.depth)) as u16;
+    let depth = naive_depth(&four);
     let mut best = (0u8, 0u32);
     for k in 0..7u8 {
         let sum: u32 = four
@@ -224,14 +244,34 @@ fn band_cut_matches_an_independent_computation() {
     let a = tmp("lw-a");
     let b = tmp("lw-b");
     let start = std::time::Instant::now();
-    let wa = cut_band(&Grid::FINE, BAND, &raw, &geoid, &a, Some(&region()), 1).unwrap();
+    let wa = cut_band(
+        &Grid::FINE,
+        BAND,
+        &raw,
+        &geoid,
+        &a,
+        Some(&region()),
+        None,
+        1,
+    )
+    .unwrap();
     let secs = start.elapsed().as_secs_f64();
     let bytes: u64 = wa.entries.iter().map(|e| e.length).sum();
     println!(
         "box cut: {} tiles, {bytes} bytes, {secs:.2} s on one thread",
         wa.entries.len()
     );
-    let wb = cut_band(&Grid::FINE, BAND, &raw, &geoid, &b, Some(&region()), 3).unwrap();
+    let wb = cut_band(
+        &Grid::FINE,
+        BAND,
+        &raw,
+        &geoid,
+        &b,
+        Some(&region()),
+        None,
+        3,
+    )
+    .unwrap();
     assert_eq!(wa, wb);
     assert!(!band_done(&a, BAND));
 
@@ -329,7 +369,17 @@ fn band_cut_matches_an_independent_computation() {
                 .unwrap()
         })
         .collect();
-    let again = cut_band(&Grid::FINE, BAND, &raw, &geoid, &a, Some(&region()), 2).unwrap();
+    let again = cut_band(
+        &Grid::FINE,
+        BAND,
+        &raw,
+        &geoid,
+        &a,
+        Some(&region()),
+        None,
+        2,
+    )
+    .unwrap();
     assert_eq!(again, wa);
     let after: Vec<_> = wa
         .entries

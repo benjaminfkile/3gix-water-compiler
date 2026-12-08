@@ -31,7 +31,11 @@
 //! GLO-30, so no interpolation) plus the geoid height at the sample
 //! ([`water_tiles::sample::bilinear`] of coarse kind 1 at its base level,
 //! read from a cut of it), in millimeters, rounded half away from zero.
-//! Depth is 0 (not known yet).
+//! Depth is 0 (not known) unless the band is cut with lake depth
+//! ([`crate::lake_depth`]): then a lake or river sample takes the depth of
+//! the GLOBathy raster pixel the pixel rule picks, from the lake with the
+//! lowest id that has a value there, and keeps 0 where none has one.
+//! Ocean and dry samples are never given a depth.
 //!
 //! Levels 1 to 10 follow [`water_tiles::fine`] (coarser levels). A tile of
 //! levels 0 to 3 is written only when it is neither all dry nor all ocean
@@ -42,9 +46,11 @@
 //!
 //! Every tile is a pure function of the raw data and the geoid tiles. A
 //! band writes its level 0 tiles, then `fine-bands/{band}.entries` (its
-//! manifest entries and the state of each of its level 0 tiles), and that
-//! file marks it done.
-//! Running a done band again rewrites nothing. A tile file that already
+//! manifest entries, the state of each of its level 0 tiles, and, when
+//! cut with lake depth, the SHA-256 of the lake depth index), and that file
+//! marks it done. Running a done band again with the same setting rewrites
+//! nothing; with a different one (with depth or without, or another index)
+//! it is an error that says to cut into a fresh directory. A tile file that already
 //! holds the right bytes is not written again. Threads only compute tiles
 //! side by side; results are gathered in a fixed order.
 
@@ -66,6 +72,7 @@ use water_tiles::fine::{
 use water_tiles::state::{StateMap, TileState, STATE_ID};
 use water_tiles::{Grid, TileKey};
 
+use crate::lake_depth::LakeDepth;
 use crate::pyramid::{read_tile, write_atomic, PyramidError, TILES_DIR};
 use crate::source::Region;
 
@@ -423,22 +430,58 @@ fn reached(sources: &Sources, grid: &Grid, row: u32, col: u32) -> bool {
     })
 }
 
+/// The lake depth of a block of a band: the index and the lakes whose
+/// rasters may reach the block.
+struct BlockDepth<'a> {
+    depth: &'a LakeDepth,
+    lakes: Vec<usize>,
+}
+
+/// The latitudes and longitudes (degrees) of the first and last sample
+/// centers of level 0 tile `(row, col)` of `grid`: `(south, north, west,
+/// east)`.
+fn tile_box(grid: &Grid, row: u32, col: u32) -> (f64, f64, f64, f64) {
+    let (n, pd) = (f64::from(grid.tile_size()), per_degree(grid));
+    (
+        90.0 - (f64::from(row) * n + n - 0.5) / pd,
+        90.0 - (f64::from(row) * n + 0.5) / pd,
+        -180.0 + (f64::from(col) * n + 0.5) / pd,
+        -180.0 + (f64::from(col) * n + n - 0.5) / pd,
+    )
+}
+
 /// Level 0 tile `(row, col)` of `grid` (module documentation, values).
-fn level0_tile(sources: &Sources, geoid: &Geoid, grid: &Grid, row: u32, col: u32) -> FineTile {
+fn level0_tile(
+    sources: &Sources,
+    geoid: &Geoid,
+    depth: Option<&BlockDepth>,
+    grid: &Grid,
+    row: u32,
+    col: u32,
+) -> Result<FineTile, LandWaterError> {
     let key = FineKey { level: 0, row, col };
     if !reached(sources, grid, row, col) {
-        return FineTile::filled(key, Stored::OCEAN);
+        return Ok(FineTile::filled(key, Stored::OCEAN));
     }
     let (n, pd) = (grid.tile_size(), per_degree(grid));
+    let lat = |i: usize| 90.0 - (f64::from(row * n) + i as f64 + 0.5) / pd;
+    let lon = |j: usize| -180.0 + (f64::from(col * n) + j as f64 + 0.5) / pd;
     let mut samples = Vec::with_capacity(FINE_TILE_SAMPLES);
-    for i in 0..n {
-        let lat = 90.0 - (f64::from(row * n + i) + 0.5) / pd;
-        for j in 0..n {
-            let lon = -180.0 + (f64::from(col * n + j) + 0.5) / pd;
-            samples.push(level0_sample(sources.nearest(lat, lon), geoid, lat, lon));
+    for i in 0..n as usize {
+        let la = lat(i);
+        for j in 0..n as usize {
+            let lo = lon(j);
+            samples.push(level0_sample(sources.nearest(la, lo), geoid, la, lo));
         }
     }
-    FineTile::from_samples(key, &samples)
+    if let Some(b) = depth {
+        let (s, no, w, e) = tile_box(grid, row, col);
+        let lakes = b.depth.candidates(Some(&b.lakes), s, no, w, e);
+        b.depth
+            .fill(&mut samples, n as usize, lat, lon, &lakes)
+            .map_err(err)?;
+    }
+    Ok(FineTile::from_samples(key, &samples))
 }
 
 /// The state of level 0 tile `(row, col)` of `grid`, writing the tile when
@@ -446,6 +489,7 @@ fn level0_tile(sources: &Sources, geoid: &Geoid, grid: &Grid, row: u32, col: u32
 fn cut_level0(
     sources: &Sources,
     geoid: &Geoid,
+    depth: Option<&BlockDepth>,
     grid: &Grid,
     out: &Path,
     row: u32,
@@ -454,7 +498,7 @@ fn cut_level0(
     if !reached(sources, grid, row, col) {
         return Ok((TileState::Ocean, None));
     }
-    let t = level0_tile(sources, geoid, grid, row, col);
+    let t = level0_tile(sources, geoid, depth, grid, row, col)?;
     match t.state() {
         TileState::Stored => Ok((TileState::Stored, Some(write_fine(out, &t)?))),
         s => Ok((s, None)),
@@ -494,6 +538,9 @@ pub struct Written {
     /// The state of each level 0 tile cut, `((row, col), state)`, row by
     /// row.
     pub states: Vec<((u32, u32), TileState)>,
+    /// The SHA-256 of the lake depth index the band was cut with, `None`
+    /// when it was cut without lake depth.
+    pub depth: Option<[u8; DIGEST_LEN]>,
 }
 
 impl Written {
@@ -507,6 +554,9 @@ impl Written {
 
     fn encode(&self) -> String {
         let mut s = String::new();
+        if let Some(h) = &self.depth {
+            s.push_str(&format!("depth {}\n", to_hex(h)));
+        }
         for &((r, c), st) in &self.states {
             s.push_str(&format!("state {r} {c} {}\n", st.code()));
         }
@@ -536,15 +586,11 @@ impl Written {
                         .ok_or_else(|| err(format!("bad line {line:?}")))?;
                     w.states.push(((num(1)? as u32, num(2)? as u32), st));
                 }
+                "depth" => {
+                    w.depth = Some(parse_hex(f.get(1).copied(), line)?);
+                }
                 "tile" => {
-                    let hex = f.get(2).ok_or_else(|| err(format!("bad line {line:?}")))?;
-                    if hex.len() != 2 * DIGEST_LEN {
-                        return Err(err(format!("bad line {line:?}")));
-                    }
-                    let mut sha = [0u8; DIGEST_LEN];
-                    for (k, b) in sha.iter_mut().enumerate() {
-                        *b = u8::from_str_radix(&hex[2 * k..2 * k + 2], 16).map_err(err)?;
-                    }
+                    let sha = parse_hex(f.get(2).copied(), line)?;
                     w.entries.push(Entry {
                         id: num(1)?,
                         sha256: sha,
@@ -556,6 +602,19 @@ impl Written {
         }
         Ok(w)
     }
+}
+
+/// A SHA-256 in hex from a line of an entries file.
+fn parse_hex(hex: Option<&str>, line: &str) -> Result<[u8; DIGEST_LEN], LandWaterError> {
+    let hex = hex.ok_or_else(|| err(format!("bad line {line:?}")))?;
+    if hex.len() != 2 * DIGEST_LEN || !hex.is_ascii() {
+        return Err(err(format!("bad line {line:?}")));
+    }
+    let mut sha = [0u8; DIGEST_LEN];
+    for (k, b) in sha.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * k..2 * k + 2], 16).map_err(err)?;
+    }
+    Ok(sha)
 }
 
 /// Reads a file of manifest entries in the format of
@@ -580,12 +639,46 @@ pub fn band_done(out: &Path, band: u32) -> bool {
     band_file(out, band).exists()
 }
 
+/// Whether band `band` is done in `out`, and an error when it was cut with
+/// a different lake depth setting than `depth` (the SHA-256 of the index,
+/// or `None` for none): a band cut one way is never silently kept when the
+/// other is asked for.
+pub fn band_done_with(
+    out: &Path,
+    band: u32,
+    depth: Option<[u8; DIGEST_LEN]>,
+) -> Result<bool, LandWaterError> {
+    let path = band_file(out, band);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    let done = Written::decode(&text)?.depth;
+    if done != depth {
+        let name = |d: Option<[u8; DIGEST_LEN]>| match d {
+            Some(h) => format!("with the lake depth index {}", to_hex(&h)),
+            None => "without lake depth".to_string(),
+        };
+        return Err(err(format!(
+            "band {band} in {} was cut {}, this run is {}: cut into a fresh directory",
+            out.display(),
+            name(done),
+            name(depth)
+        )));
+    }
+    Ok(true)
+}
+
 /// Cuts the level 0 tiles of band `band` of `grid` (0 northernmost,
 /// [`bands`] in all) into `out` from the raw GLO-30 tiles in `raw` and the
 /// geoid cut in `geoid_dir`, on `threads` threads (module documentation).
 /// Writes only the tiles that are neither all dry nor all ocean. With
 /// `region`, only the level 0 tiles touching it are cut and the band is not
-/// marked done. Returns what it wrote.
+/// marked done. With `depth`, lake and river samples take their depth from
+/// GLOBathy ([`crate::lake_depth`]). A band already done with the other
+/// lake depth setting is an error ([`band_done_with`]). Returns what it
+/// wrote.
+#[allow(clippy::too_many_arguments)]
 pub fn cut_band(
     grid: &Grid,
     band: u32,
@@ -593,12 +686,15 @@ pub fn cut_band(
     geoid_dir: &Path,
     out: &Path,
     region: Option<&Region>,
+    depth: Option<&LakeDepth>,
     threads: usize,
 ) -> Result<Written, LandWaterError> {
     let nb = bands(grid);
     if band >= nb {
         return Err(err(format!("band {band}: there are {nb}")));
     }
+    let depth_hash = depth.map(LakeDepth::sha256);
+    band_done_with(out, band, depth_hash)?;
     let lats = band_latitudes(grid, band);
     let deg = band_degrees(grid);
     let north = f64::from(lats[0] + 1);
@@ -615,8 +711,13 @@ pub fn cut_band(
         Geoid::empty()
     };
     let mut sources = Sources::default();
-    let mut written = Written::default();
+    let mut written = Written {
+        depth: depth_hash,
+        ..Written::default()
+    };
     let per = 1u32 << FINE_LEVELS;
+    let south = north - f64::from(deg);
+    let band_lakes = depth.map(|d| d.candidates(None, south, north, -180.0, 180.0));
     for block in 0..grid.tile_cols(FINE_LEVELS) {
         if let Some(r) = region {
             if !r.touches(grid, FINE_LEVELS, band, block) {
@@ -633,8 +734,18 @@ pub fn cut_band(
             .flat_map(|i| (0..per).map(move |j| (band * per + i, block * per + j)))
             .filter(|&(row, col)| region.is_none_or(|r| r.touches(grid, 0, row, col)))
             .collect();
+        let block_depth = depth.map(|d| BlockDepth {
+            depth: d,
+            lakes: d.candidates(
+                band_lakes.as_deref(),
+                south,
+                north,
+                f64::from(west),
+                f64::from(west + deg),
+            ),
+        });
         let cut = parallel(&keys, threads, |&(row, col)| {
-            cut_level0(&sources, &geoid, grid, out, row, col)
+            cut_level0(&sources, &geoid, block_depth.as_ref(), grid, out, row, col)
         });
         for (&k, c) in keys.iter().zip(cut) {
             let (state, entry) = c?;
@@ -876,7 +987,7 @@ pub fn write_entries(out: &Path, entries: &[Entry]) -> Result<(), LandWaterError
     sorted.sort_by_key(|e| e.id);
     let w = Written {
         entries: sorted,
-        states: Vec::new(),
+        ..Written::default()
     };
     write_atomic(&out.join(FINE_ENTRIES_FILE), w.encode().as_bytes())?;
     Ok(())

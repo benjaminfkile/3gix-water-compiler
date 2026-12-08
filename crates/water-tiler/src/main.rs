@@ -10,8 +10,9 @@
 //! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
-//! water-tiler land-water-done BAND OUT
+//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]]
+//! water-tiler land-water-done BAND OUT [--lake-depth INDEX]
+//! water-tiler lake-depth-index DIR OUT
 //! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
 //! ```
 //!
@@ -20,7 +21,14 @@
 //! `RAW_DIR` and the geoid cut in `GEOID_DIR`; with `--box` only the level
 //! 0 tiles touching the box, and the band is not marked done. It writes a
 //! level 0 tile only when it is neither all dry nor all ocean.
-//! `land-water-done` exits 0 when a band is done, 1 otherwise.
+//! With `--lake-depth INDEX` lake and river samples take their depth from
+//! GLOBathy ([`water_tiler::lake_depth`]), the rasters found beside the
+//! index or under `--lake-depth-dir`; a band done with the other setting
+//! is an error. `land-water-done` exits 0 when a band is done, 1 otherwise,
+//! and exits 2 when it was done with a lake depth setting other than the
+//! one given. `lake-depth-index` writes the index of the GLOBathy rasters
+//! under `DIR` to `OUT`, or lists every file whose header is not the
+//! layout and writes nothing.
 //! `land-water-finish` builds the fine levels 1 to 10 and the state map
 //! (`tiles/fine/state.3gwm`), then runs `finish` on the directory so one
 //! manifest lists the fine tiles and every coarse kind present (the state
@@ -52,6 +60,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use gx_core::sha256::to_hex;
+use water_tiler::lake_depth::{self, LakeDepth};
 use water_tiler::pyramid::{finish, Options, Report};
 use water_tiler::source::{cut, Region, SourceGrid};
 use water_tiler::synth::{synth, synth_fine};
@@ -70,8 +79,9 @@ const USAGE: &str = "usage:
   water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N]
-  water-tiler land-water-done BAND OUT
+  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]]
+  water-tiler land-water-done BAND OUT [--lake-depth INDEX]
+  water-tiler lake-depth-index DIR OUT
   water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]";
 
 fn main() -> ExitCode {
@@ -122,14 +132,45 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("sample") => sample_command(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
         Some("land-water-done") => {
-            let [band, out] = &args[1..] else {
+            let (positional, depth) = take_depth(&args[1..])?;
+            let [band, out] = &positional[..] else {
                 return Err(USAGE.into());
             };
             let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
-            if land_water::band_done(&PathBuf::from(out), band) {
-                Ok(())
-            } else {
-                std::process::exit(1)
+            let hash = depth.as_ref().map(LakeDepth::sha256);
+            // Exit 1 is reserved for not done: a band done with the other
+            // setting exits 2.
+            match land_water::band_done_with(&PathBuf::from(out), band, hash) {
+                Ok(true) => Ok(()),
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("water-tiler: {e}");
+                    std::process::exit(2)
+                }
+            }
+        }
+        Some("lake-depth-index") => {
+            let [dir, out] = &args[1..] else {
+                return Err(USAGE.into());
+            };
+            let start = Instant::now();
+            match lake_depth::build_index(&PathBuf::from(dir), &PathBuf::from(out)) {
+                Ok(n) => {
+                    println!(
+                        "lake-depth-index: {n} lakes, {:.2} s",
+                        start.elapsed().as_secs_f64()
+                    );
+                    Ok(())
+                }
+                Err(errors) => {
+                    for e in &errors {
+                        eprintln!("water-tiler: {e}");
+                    }
+                    Err(format!(
+                        "lake-depth-index: {} files are not the GLOBathy layout; no index written",
+                        errors.len()
+                    ))
+                }
             }
         }
         Some("land-water-finish") => {
@@ -149,8 +190,30 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Takes `--lake-depth INDEX` and `--lake-depth-dir DIR` out of `args`;
+/// returns the other arguments and the index loaded, if named.
+fn take_depth(args: &[String]) -> Result<(Vec<String>, Option<LakeDepth>), String> {
+    let mut rest = Vec::new();
+    let (mut index, mut dir) = (None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--lake-depth" => index = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
+            "--lake-depth-dir" => dir = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
+            _ => rest.push(a.clone()),
+        }
+    }
+    let depth = match index {
+        Some(i) => Some(LakeDepth::load(&i, dir.as_deref()).map_err(|e| e.to_string())?),
+        None if dir.is_some() => return Err("--lake-depth-dir needs --lake-depth".into()),
+        None => None,
+    };
+    Ok((rest, depth))
+}
+
 /// Cuts one band of fine tiles.
 fn land_water_band(args: &[String]) -> Result<(), String> {
+    let (args, depth) = take_depth(args)?;
     let mut rest = Vec::new();
     let mut region = None;
     let mut it = args.iter();
@@ -176,6 +239,7 @@ fn land_water_band(args: &[String]) -> Result<(), String> {
         &geoid,
         &out,
         region.as_ref(),
+        depth.as_ref(),
         opts.threads,
     )
     .map_err(|e| e.to_string())?;

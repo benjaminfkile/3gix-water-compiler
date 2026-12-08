@@ -8,24 +8,35 @@
 # (land-water-finish). The raw names and layout are the terrain compiler's
 # (its scripts/glo30.sh), so one download of a band serves both tilers.
 #
-#   sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw]
+#   sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX]
 #
 # <work dir> holds tileList.txt and one band of raw tiles at a time, in
 # <work dir>/band-<n>. <geoid cut dir> is a cut of coarse kind 1
 # (water-tiler geoid). With --keep-raw a band's raw tiles are left in place
 # for the terrain tiler to use (its glo30-band reads the same directory).
+# With --lake-depth INDEX (an index written by water-tiler lake-depth-index
+# beside the unzipped GLOBathy rasters) lake and river samples take their
+# depth from GLOBathy; a band done with the other setting stops the run.
 # Rerun to resume: done bands are skipped, a band in progress downloads only
 # what is missing. Needs curl and the release build of water-tiler
 # (cargo build --release -p water-tiler).
 set -eu
 
-usage="usage: sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw]"
-[ $# -eq 3 ] || [ $# -eq 4 ] || { echo "$usage" >&2; exit 2; }
-work=$1 geoid=$2 out=$3 keep=0
-if [ $# -eq 4 ]; then
-    [ "$4" = "--keep-raw" ] || { echo "$usage" >&2; exit 2; }
-    keep=1
-fi
+usage="usage: sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX]"
+[ $# -ge 3 ] || { echo "$usage" >&2; exit 2; }
+work=$1 geoid=$2 out=$3 keep=0 depth=
+shift 3
+while [ $# -gt 0 ]; do
+    case $1 in
+        --keep-raw) keep=1 ;;
+        --lake-depth)
+            [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+            depth=$2
+            shift ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+    shift
+done
 cd "$(dirname "$0")/.."
 tiler=$(pwd)/target/release/water-tiler
 [ -x "$tiler" ] || { echo "build first: cargo build --release -p water-tiler" >&2; exit 1; }
@@ -40,7 +51,16 @@ echo "$(wc -l < "$work/tileList.txt" | tr -d ' ') raw tiles listed"
 
 band=0
 while [ $band -lt 45 ]; do
-    if "$tiler" land-water-done $band "$out"; then band=$((band + 1)); continue; fi
+    # Exit 1 is not done; any other failure (done with the other lake
+    # depth setting) stops the run.
+    status=0
+    if [ -n "$depth" ]; then
+        "$tiler" land-water-done $band "$out" --lake-depth "$depth" || status=$?
+    else
+        "$tiler" land-water-done $band "$out" || status=$?
+    fi
+    if [ $status -eq 0 ]; then band=$((band + 1)); continue; fi
+    [ $status -eq 1 ] || exit $status
     north=$((90 - 4 * band))
     dir=$work/band-$band
     mkdir -p "$dir"
@@ -65,7 +85,11 @@ while [ $band -lt 45 ]; do
         [ "$missing" -eq 0 ] || { echo "   $missing raw tiles failed to download; rerun to resume" >&2; exit 1; }
         echo "   downloaded $(du -sh "$dir" | cut -f1), $(date '+%H:%M:%S')"
     fi
-    "$tiler" land-water-band $band "$dir" "$geoid" "$out"
+    if [ -n "$depth" ]; then
+        "$tiler" land-water-band $band "$dir" "$geoid" "$out" --lake-depth "$depth"
+    else
+        "$tiler" land-water-band $band "$dir" "$geoid" "$out"
+    fi
     [ $keep -eq 1 ] || rm -rf "$dir"
     echo "   tiles so far $(du -sh "$out" | cut -f1), disk free $(df -h "$out" | awk 'NR==2 {print $4}')"
     band=$((band + 1))

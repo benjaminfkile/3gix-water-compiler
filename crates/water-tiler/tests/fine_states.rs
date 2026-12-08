@@ -182,6 +182,26 @@ fn value(lat: i32, lon: i32, i: usize, j: usize) -> Stored {
     }
 }
 
+/// The independent coarser depth: the fraction-weighted mean of the
+/// known depths (not 0) of the samples that are not ocean, 0 when none is
+/// known, at least 1 otherwise.
+fn naive_depth(four: &[Stored; 4]) -> u16 {
+    let known: Vec<&Stored> = four
+        .iter()
+        .filter(|s| s.class != class::OCEAN && s.depth != 0)
+        .collect();
+    let w: f64 = known.iter().map(|s| f64::from(s.fraction)).sum();
+    if w == 0.0 {
+        return 0;
+    }
+    let m = known
+        .iter()
+        .map(|s| f64::from(s.fraction) * f64::from(s.depth))
+        .sum::<f64>()
+        / w;
+    (m.round() as u16).max(1)
+}
+
 /// An independent coarser sample from four finer samples.
 fn naive_coarse(four: [Stored; 4]) -> Stored {
     let fraction = (four.iter().map(|s| f64::from(s.fraction)).sum::<f64>() / 4.0).round() as u8;
@@ -216,7 +236,7 @@ fn naive_coarse(four: [Stored; 4]) -> Stored {
         class: best.0,
         fraction,
         surface: mean(&|s| f64::from(s.surface)) as i32,
-        depth: mean(&|s| f64::from(s.depth)) as u16,
+        depth: naive_depth(&four),
     }
 }
 
@@ -345,9 +365,9 @@ fn small_grid_pyramid_and_state_map() {
     let mut cut = Vec::new();
     for band in 0..bands(&g) {
         let start = std::time::Instant::now();
-        let wa = cut_band(&g, band, &raw, &geoid, &a, None, 1).unwrap();
+        let wa = cut_band(&g, band, &raw, &geoid, &a, None, None, 1).unwrap();
         let secs = start.elapsed().as_secs_f64();
-        let wb = cut_band(&g, band, &raw, &geoid, &b, None, 3).unwrap();
+        let wb = cut_band(&g, band, &raw, &geoid, &b, None, None, 3).unwrap();
         assert_eq!(wa, wb);
         assert!(band_done(&a, band) && band_done(&b, band));
         assert_eq!(wa.states.len() as u32, 16 * g.tile_cols(0));
@@ -368,7 +388,10 @@ fn small_grid_pyramid_and_state_map() {
     // Resuming: a done band cut again rewrites nothing.
     let ids: Vec<u64> = cut[0].entries.iter().map(|e| e.id).collect();
     let before = mtimes(&a, &ids);
-    assert_eq!(cut_band(&g, 0, &raw, &geoid, &a, None, 2).unwrap(), cut[0]);
+    assert_eq!(
+        cut_band(&g, 0, &raw, &geoid, &a, None, None, 2).unwrap(),
+        cut[0]
+    );
     assert_eq!(mtimes(&a, &ids), before);
 
     // The fine finish on two thread counts gives the same bytes.
