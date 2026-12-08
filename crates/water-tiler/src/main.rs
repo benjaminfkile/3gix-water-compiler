@@ -10,6 +10,7 @@
 //! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ...] [--threads N]
+//! water-tiler waves FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 //! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
 //! water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
@@ -68,7 +69,9 @@
 //! it is given; `finish` then builds the rest once the whole base level is
 //! there. `sea-ice` reads the two files of the NOAA/NSIDC sea ice
 //! concentration record, north then south ([`water_tiler::sea_ice`]), and
-//! writes the base level tiles of kind 5 the same way. `sample` prints every channel of a kind (by name) at one point
+//! writes the base level tiles of kind 5 the same way. `waves` reads the
+//! twelve mean months of ERA5 waves ([`water_tiler::waves`]) and writes
+//! the base level tiles of kinds 16 to 27 the same way. `sample` prints every channel of a kind (by name) at one point
 //! (degrees) from the base level tiles in `OUT`, to check a cut.
 //!
 //! `finish` builds, for every kind whose base level tiles are in `<dir>`,
@@ -106,6 +109,7 @@ const USAGE: &str = "usage:
   water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+  water-tiler waves FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
   water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
   water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
@@ -160,6 +164,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some(cmd @ ("geoid" | "sea-surface" | "tides" | "optics")) => cut_command(cmd, &args[1..]),
         Some("sea-ice") => sea_ice_command(&args[1..]),
+        Some("waves") => waves_command(&args[1..]),
         Some("sample") => sample_command(&args[1..]),
         Some("ice-sample") => ice_sample(&args[1..]),
         Some("glacier") => glacier(&args[1..]),
@@ -461,6 +466,35 @@ fn sea_ice_command(args: &[String]) -> Result<(), String> {
         sea_ice::cut(out, grid, &north, &south, region.as_ref(), opts.threads).map_err(e)?;
     println!(
         "sea-ice: base level: {written} tiles written, {skipped} already present, {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn waves_command(args: &[String]) -> Result<(), String> {
+    use water_tiler::waves;
+    let mut rest = Vec::new();
+    let mut region = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--box" {
+            let v = it.next().ok_or(USAGE)?;
+            region = Some(Region::parse(v).map_err(|e| e.to_string())?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let (positional, grid, opts) = parse_many(&rest)?;
+    let [file, out] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    let start = Instant::now();
+    let e = |e: water_tiler::source::SourceError| e.to_string();
+    let file = waves::read(file).map_err(e)?;
+    let (written, skipped) =
+        waves::cut(out, grid, &file, region.as_ref(), opts.threads).map_err(e)?;
+    println!(
+        "waves: base level of 12 months: {written} tiles written, {skipped} already present, {:.2} s",
         start.elapsed().as_secs_f64()
     );
     Ok(())

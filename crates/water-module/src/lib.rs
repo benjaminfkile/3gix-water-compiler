@@ -16,8 +16,9 @@
 //!   reads ([`sheet::sources`]); `gx_compile` answers every key
 //!   ([`compile`]).
 //! - [`states`]: the state map of the cut the module reads, compiled in.
-//! - [`frame`]: which frame the module fills, from the frame record.
-//! - [`geodesy`]: the WGS84 ellipsoid and a deterministic inverse tangent.
+//! - [`frame`]: which frame the module fills, from the frame record, and
+//!   [`geodesy`]: the WGS84 ellipsoid and a deterministic inverse tangent,
+//!   both from the `surface-geo` crate the waves module shares.
 //! - [`sheet`](mod@sheet): one surface tile's sheet and the tiles it reads.
 //! - [`optics`]: the material constants and the clarity codes.
 //! - [`tide`]: the 16 tidal rhythms and their equilibrium arguments.
@@ -50,12 +51,12 @@ pub mod cli;
 pub mod conformance;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixture;
-pub mod frame;
-pub mod geodesy;
 pub mod optics;
 pub mod sheet;
 pub mod states;
 pub mod tide;
+
+pub use surface_geo::{frame, geodesy};
 
 use gx_core::frame_record::{self as record, FrameRecord};
 use gx_core::key::ChunkKey;

@@ -14,13 +14,15 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
 
-The `water` module exists for the sea (height, tides, colour) and for water on land at its mean level with constant material (below, the water module); streams, the yearly level, `ice`, and `waves` come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the five coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
+The `water` module exists for the sea (height, tides, colour) and for water on land at its mean level with constant material (below, the water module), and the `waves` module for the mean waves of each month (below, the waves module); streams, the yearly level, and `ice` come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the five coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
 
 ## Crates
 
 - `crates/water-tiles`: the coarse tile container, the fine tiles and their state map, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
 - `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, MODIS-Aqua, and NOAA/NSIDC sea ice files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
+- `crates/surface-geo`: what both modules share: the frame from its frame record, the WGS84 ellipsoid and a deterministic inverse tangent, and the latitude, longitude, and local east and north (in frame axes) of a surface tile's vertices.
 - `crates/water-module`: the module of layer `water` (library `water_module`: the WebAssembly module and what the CLI and tests link) and the `water-module` command.
+- `crates/waves-module`: the module of layer `waves` (library `waves_module`) and the `waves-module` command.
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
 ## The grid
@@ -52,6 +54,7 @@ Tile id: `(kind << 56) | (level << 48) | (row << 24) | col`.
 | 3 | tides (`tides`) | 34 x `i16`: for each of 17 constituents in the fixed order `2N2, J1, K1, K2, M2, M4, MF, MM, N2, O1, P1, Q1, S1, S2, SA, SSA, T2` the in-phase part then the quadrature part, steps of 0.001 m; then 1 x `u8`: 255 where the source had a value, 0 where the value was filled in from the nearest sea | 4 |
 | 4 | water optics (`water-optics`) | 5 x `u16`: chlorophyll in steps of 0.001 mg/m^3 (saturating), the diffuse attenuation at 490 nm in steps of 0.0002 per meter, and the remote sensing reflectance of bands 0, 1, 2 (long to short wavelength) in steps of 0.000002 per steradian; then 1 x `u8` valid as for tides | 3 |
 | 5 | sea ice (`sea-ice`) | 5 x `i16`: the yearly terms `mean`, `a1`, `b1`, `a2`, `b2` of the signed sea ice amount (below, sea ice), steps of 0.001 m (saturating); then 1 x `u8`: 255 where the source has terms, 0 where it has none (not filled) | 5 |
+| 16 to 27 | waves of January to December (`waves-01` to `waves-12`) | `height` `u16`: the mean significant wave height, steps of 0.001 m; `period` `u16`: the mean wave period, steps of 0.001 s; `east` and `north` `i16`: the mean direction the waves travel toward (below, waves), steps of 1/32767; then 1 x `u8` `valid`: 255 where the month has a value, 0 where it has none (not filled, every channel 0) | 6 |
 
 An unknown kind is an error. The SI value of a stored value is `value * step` (chlorophyll in kg/m^3, so its step is 1e-9; a valid channel's step is 1/255). Sampling (`water_tiles::sample::bilinear`) reads the four nearest sample centers of a level across tile edges, with the wrap and pole rules, from tiles the caller supplies; a missing tile is an error.
 
@@ -68,6 +71,7 @@ water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+water-tiler waves FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 water-tiler glacier SHP DBF RGI_ID
 ```
@@ -190,6 +194,24 @@ Cells of 25 km, on the ellipsoid of semi-major axis 6,378,273 m and semi-minor a
 - Cutting: a base level sample north of the equator reads the north grid, south of it the south grid, projected with the same `project` as the ice sheets (with this ellipsoid), bilinear between the four cell centers around its place over those that hold terms, the weights scaled to sum to 1. It is not valid, all channels 0, where none of them does or the place is outside the grid (more than half a cell past its outer centers): the tropics are outside both, and the module reads not valid as no ice. Coarser levels by the pyramid's rule for a kind with a valid channel. The cut is deterministic and the same on any thread count.
 
 Published by NOAA and NSIDC (G02202 version 6, monthly), https://doi.org/10.7265/b18j-z797.
+
+### Waves
+
+`waves FILE OUT` (`water_tiler::waves`) cuts kinds 16 to 27, the mean waves of each month of the year, for the `waves` module.
+
+The data: ERA5 hourly wave fields (significant height of combined wind waves and swell, mean wave period, mean wave direction) from the public copy of ERA5, sampled for five years, 2016 to 2020, six days a month, every hour, and reduced in session to twelve mean months in one NetCDF4 file. It is a reanalysis, a model run against observations, not a measurement. The file:
+
+| | |
+|---|---|
+| dimensions | `month` 12, `latitude` 721 (`f64`, 90 to -90 by 0.25), `longitude` 1440 (`f64`, 0 to 359.75 by 0.25) |
+| `swh` `(month, latitude, longitude)` `f32` | the mean significant wave height, m |
+| `mwp` | the mean wave period, s |
+| `east`, `north` | the mean, weighted by height squared, of the unit vector of the direction the waves travel toward (its length is below 1 where directions vary) |
+| `count` `i32` | hours averaged, 0 where there is no value (not read) |
+
+NaN where there is no value: land, and sea under ice in that month. The reader checks the shapes, the types, and the coordinates (any evenly spaced grid from 90 to -90 that goes round in longitude, so a test writes a small one).
+
+Cutting: a base level sample of a month's kind is bilinear between the four cell centers around it over those that have a value in that month (all four variables), the weights scaled to sum to 1, wrapping in longitude. It is not valid, every channel 0, where none of them has. The file is read a month at a time. Coarser levels by the pyramid's rule for a kind with a valid channel. The cut is deterministic and the same on any thread count.
 
 ### The ice sheets (BedMachine)
 
@@ -345,6 +367,34 @@ water-module fixture-state FILE
 
 `sources` lists what `gx_sources` lists over the compiled map. `--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids) over the directory's own `tiles/fine/state.3gwm` instead of the compiled map, and says so in its output; the grids are that map's, the coarse grid 1/16 as fine. `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `fixture-state FILE` writes the fixture world's state map, the committed `data/fine-state.3gwm`. `conformance DIR` writes the vectors of `conformance/module` (13 cases listed in its `index.json`; the fixture's tides hold values only in K1 and M2 so the tiles compress); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
+## The waves module
+
+`crates/waves-module` builds `target/module/waves.wasm` (`scripts/build-module.sh`), the module of layer `waves`: an overlay whose `target` is the water layer and which carries only agitation (`matter-format.md` section 12, AGITATION and AGITATION_ONLY set; `rendering.md` section 7 item 13). It shares the frame, the geodesy, and the vertex placement of the water module (`crates/surface-geo`) and the coarse sampling of `water-tiles`.
+
+The month: the layer runs with `spanSeconds` 2,629,746 (a twelfth of a mean year) and `usesOrigin` false, so span 0 starts at the Unix epoch and the month of the year is `span_index mod 12`, 0 being January. One source manifest holds the twelve months' kinds and the module reads kind `16 + (span_index mod 12)`; twelve spans are one year for ever, with no index of epochs.
+
+- `gx_sources` for a surface key of the frame: the tiles of the month's kind that the key's vertices (0 to 64) need, at the level the water module's rule picks for a coarse kind (the coarsest level whose spacing is no larger than the tile's vertex spacing, never below level 6). Nothing else: agitation acts only where the sheet is, so the module reads no mask.
+- `gx_compile`: per vertex, the month's kind sampled bilinear over the valid samples around it (weights scaled to sum to 1). Coverage 255 where the sample is valid and 0 elsewhere. Agitation height: the root mean square height, significant height / 4, as the nearest code of section 12.3 (0 where not valid or below the smallest code). Agitation length: the deep water wave length `g T^2 / (2 pi)`, `T` the period and `g` 9.80665 m/s^2, as the nearest code (at least 1). Agitation direction: the horizontal vector `east`, `north` turned into frame axes with the local east and north of the vertex, each part times 127 rounded, zero where not valid. Albedo, roughness, and every parent value are 0: stored, not composited. A key with no valid vertex gets the empty overlay tile.
+- A surface key of another frame gets the empty overlay tile, a cell key the empty section, `registry` the empty registry, a frame key the empty record. `inputs`: the frame record, as the water module.
+
+The layer config (`scripts/publish.sh waves SOURCE_MANIFEST_SHA256`):
+
+```json
+{"module": "<waves.wasm sha256>", "sourceManifest": "<the waves manifest>", "attachment": [4],
+ "overlay": true, "target": "water", "exclusive": false, "maxDepth": {"4": 21},
+ "spanSeconds": 2629746, "usesOrigin": false, "inputs": [{"layer": "system", "frames": [4]}]}
+```
+
+```text
+waves-module sources KEY SPAN
+waves-module describe KEY SPAN (--fixture | --tiles DIR)
+waves-module compile KEY SPAN (--fixture | --tiles DIR) --out FILE
+waves-module bench RUNS SPAN KEY... (--fixture | --tiles DIR)
+waves-module conformance DIR
+```
+
+`conformance DIR` writes the vectors of `conformance/waves` (a sea key in January and in August, a coast, a key over land only, a cell key, a frame key; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+
 ## Data, licences, credits
 
 The coarse kinds and the fine tiles are cut from these datasets (`plan.md`, data, licences, credits). No data is in this repository.
@@ -356,6 +406,7 @@ The coarse kinds and the fine tiles are cut from these datasets (`plan.md`, data
 | 3 tides | EOT20 tides | CC BY 4.0 | Hart-Davis et al. 2021, doi 10.17882/79489 and doi 10.5194/essd-13-3869-2021 |
 | 4 water optics | Water colour and clarity: MODIS-Aqua chlorophyll and Kd490 (NASA) | no restrictions (NASA's default), citation asked | doi 10.5067/AQUA/MODIS/L3M/CHL/2022.0 and doi 10.5067/AQUA/MODIS/L3M/KD/2022.0 |
 | 5 sea ice | Sea ice concentration (NOAA/NSIDC climate data record G02202 version 6, monthly) | "No constraints on data access or use", citation required | Meier et al. 2026, doi 10.7265/b18j-z797 |
+| 16 to 27 waves | ERA5 monthly means, wave height, period, direction | CC BY 4.0 | "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.", doi 10.24381/cds.f17050d7 |
 | fine tiles, depth | GLOBathy lake depth | CC0 1.0 (the data records; the paper is CC BY 4.0) | Khazaei et al. 2022, doi 10.6084/m9.figshare.c.5243309.v1 |
 | fine tiles, ice sheets | BedMachine Antarctica version 4 and Greenland version 7 | no restrictions, citation required | Morlighem 2026, doi 10.5067/POJQI54A45HX and doi 10.5067/7U2049INNRMP |
 | glaciers | Randolph Glacier Inventory 7.0 | CC BY 4.0 | RGI 7.0 Consortium 2023, doi 10.5067/f6jmovy5navz |

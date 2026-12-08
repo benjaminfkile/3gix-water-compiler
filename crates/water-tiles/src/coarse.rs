@@ -40,10 +40,12 @@
 //! | 2 | sea surface | 1 x `i16`: mean sea surface height above the ellipsoid, steps of 0.005 m | 2 |
 //! | 3 | tides | 34 x `i16`: for each of the 17 [`CONSTITUENTS`] the in-phase part then the quadrature part, steps of 0.001 m; then 1 x `u8` valid | 4 |
 //! | 4 | water optics | 5 x `u16`: chlorophyll in steps of 0.001 mg/m^3 (saturating), diffuse attenuation at 490 nm in steps of 0.0002 per meter, remote sensing reflectance of bands 0, 1, 2 (long to short wavelength) in steps of 0.000002 per steradian; then 1 x `u8` valid | 3 |
+//! | 5 | sea ice | 5 x `i16`: the yearly terms of the signed amount, steps of 0.001 m; then 1 x `u8` valid | 5 |
+//! | 16 to 27 | waves-01 to waves-12 | the mean waves of one month, January first: 2 x `u16`, significant wave height in steps of 0.001 m and mean wave period in steps of 0.001 s; 2 x `i16`, the east and north parts of the mean direction the waves travel toward in steps of 1/32767; then 1 x `u8` valid | 6 |
 //!
 //! A valid channel is 255 where the source had a value and 0 where the value
-//! was filled in from the nearest sea. Kinds 5 and up are added later; an
-//! unknown kind is an error.
+//! was filled in from the nearest sea (the wave kinds: 0 where no value was
+//! near, and every other channel 0 there). An unknown kind is an error.
 //!
 //! The compressed bytes depend on the zstd crate and its bundled C library,
 //! which this workspace pins exactly as the core library does
@@ -270,8 +272,93 @@ pub const SEA_ICE: Kind = Kind {
     valid: Some(5),
 };
 
+const WAVE_CHANNELS: [Channel; 5] = [
+    Channel {
+        ty: ValueType::U16,
+        step: 0.001,
+    },
+    Channel {
+        ty: ValueType::U16,
+        step: 0.001,
+    },
+    Channel {
+        ty: ValueType::I16,
+        step: 1.0 / 32767.0,
+    },
+    Channel {
+        ty: ValueType::I16,
+        step: 1.0 / 32767.0,
+    },
+    VALID_CHANNEL,
+];
+
+/// The wave kind of one month.
+const fn wave_kind(id: u8, name: &'static str) -> Kind {
+    Kind {
+        id,
+        name,
+        channels: &WAVE_CHANNELS,
+        base_level: 6,
+        valid: Some(waves::VALID),
+    }
+}
+
+/// Kinds 16 to 27: the mean waves of each month of the year, January
+/// first ([`waves::FIRST_KIND`] plus the month index 0 to 11). Significant
+/// wave height in meters, mean wave period in seconds, the east and north
+/// parts of the mean direction the waves travel toward, then valid.
+pub const WAVES: [Kind; 12] = [
+    wave_kind(16, "waves-01"),
+    wave_kind(17, "waves-02"),
+    wave_kind(18, "waves-03"),
+    wave_kind(19, "waves-04"),
+    wave_kind(20, "waves-05"),
+    wave_kind(21, "waves-06"),
+    wave_kind(22, "waves-07"),
+    wave_kind(23, "waves-08"),
+    wave_kind(24, "waves-09"),
+    wave_kind(25, "waves-10"),
+    wave_kind(26, "waves-11"),
+    wave_kind(27, "waves-12"),
+];
+
 /// Every kind, in kind order.
-pub const KINDS: [&Kind; 5] = [&GEOID, &SEA_SURFACE, &TIDES, &WATER_OPTICS, &SEA_ICE];
+pub const KINDS: [&Kind; 17] = [
+    &GEOID,
+    &SEA_SURFACE,
+    &TIDES,
+    &WATER_OPTICS,
+    &SEA_ICE,
+    &WAVES[0],
+    &WAVES[1],
+    &WAVES[2],
+    &WAVES[3],
+    &WAVES[4],
+    &WAVES[5],
+    &WAVES[6],
+    &WAVES[7],
+    &WAVES[8],
+    &WAVES[9],
+    &WAVES[10],
+    &WAVES[11],
+];
+
+/// Channels of the wave kinds ([`WAVES`]), by name.
+pub mod waves {
+    /// The id of the first wave kind, January's.
+    pub const FIRST_KIND: u8 = 16;
+    /// The significant wave height, meters.
+    pub const HEIGHT: usize = 0;
+    /// The mean wave period, seconds.
+    pub const PERIOD: usize = 1;
+    /// The east part of the mean unit vector of the direction the waves
+    /// travel toward, weighted by height squared.
+    pub const EAST: usize = 2;
+    /// Its north part.
+    pub const NORTH: usize = 3;
+    /// The valid channel.
+    pub const VALID: usize = 4;
+}
 
 /// Channels of the sea ice kind, by name, and the rates of its terms.
 pub mod sea_ice {
@@ -780,8 +867,17 @@ mod tests {
         assert_eq!(Kind::from_name("sea-ice"), Some(&SEA_ICE));
         assert_eq!(Kind::from_id(6), Err(TileError::UnknownKind(6)));
         assert_eq!(Kind::from_name("tides"), Some(&TIDES));
+        for (k, m) in WAVES.iter().zip(1..) {
+            assert_eq!(k.raw_len(), 16 + (4 * 2 + 1) * 57600);
+            assert_eq!(k.base_level, 6);
+            assert_eq!(k.name, format!("waves-{m:02}"));
+            assert_eq!(Kind::from_id(waves::FIRST_KIND + m - 1), Ok(k));
+        }
+        assert_eq!(Kind::from_id(15), Err(TileError::UnknownKind(15)));
+        assert_eq!(Kind::from_id(28), Err(TileError::UnknownKind(28)));
         for (i, k) in KINDS.iter().enumerate() {
-            assert_eq!(usize::from(k.id), i + 1);
+            let want = if i < 5 { i + 1 } else { i + 11 };
+            assert_eq!(usize::from(k.id), want);
             if let Some(v) = k.valid {
                 assert_eq!(k.channels[v].ty, ValueType::U8);
                 assert_eq!(v, k.channels.len() - 1);

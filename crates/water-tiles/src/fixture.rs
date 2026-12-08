@@ -85,6 +85,19 @@ pub fn world_si(kind: &Kind, u: f64, v: f64, out: &mut [f64]) {
             out[4] = 0.15 * bump(2.0 * u + 3.0 * v) - 0.07;
             out[5] = valid;
         }
+        16..=27 => {
+            // Made-up waves that change with the month.
+            let m = f64::from(kind.id - 16) / 12.0;
+            out[0] = 0.3 + 4.0 * bump(2.0 * u + v + m);
+            out[1] = 3.0 + 9.0 * bump(u - 2.0 * v + 0.5 * m);
+            // A direction that turns smoothly with place and month, a
+            // rational point on the unit circle shortened by 0.9.
+            let t = 2.0 * bump(u + v + m) - 1.0;
+            let d = 1.0 + t * t;
+            out[2] = 0.9 * (1.0 - t * t) / d;
+            out[3] = 0.9 * 2.0 * t / d;
+            out[4] = valid;
+        }
         _ => unreachable!("every kind of the table has a world"),
     }
 }

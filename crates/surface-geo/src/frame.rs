@@ -2,14 +2,14 @@
 //! describes it (`matter-format.md` section 11).
 //!
 //! Frame ids are a convention between compiler authors (`matter-format.md`
-//! section 5.2): a system module declares the frames, this module builds the
-//! water sheet of one of them. Which one is the layer config's choice alone: the
+//! section 5.2): a system module declares the frames, a module of this repository builds
+//! its layer on one of them. Which one is the layer config's choice alone: the
 //! layer is attached to one frame (`space-model.md` section 8) and reads that
 //! frame's record through its one frames slot (`client-compute.md` sections
 //! 4.1 and 10.2, `matter-format.md` section 11), for example
 //! `"attachment": [4], "inputs": [{"layer": "system", "frames": [4]}]`.
 //! The module fills the frame the record names; it holds no frame id of its
-//! own. Surface keys of another frame get the empty sheet tile.
+//! own. Surface keys of another frame get the layer's empty tile.
 
 use gx_core::frame_record::FrameRecord;
 

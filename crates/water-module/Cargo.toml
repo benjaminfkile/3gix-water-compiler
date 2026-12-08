@@ -20,6 +20,7 @@ path = "src/main.rs"
 gx-core = { workspace = true }
 gx-module-guest = { workspace = true }
 water-tiles = { path = "../water-tiles" }
+surface-geo = { path = "../surface-geo" }
 
 
 [dev-dependencies]

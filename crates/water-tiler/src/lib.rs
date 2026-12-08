@@ -27,6 +27,8 @@
 //! - [`glaciers`]: the Randolph Glacier Inventory outlines, one glacier
 //!   on the fine grid, and its estimated thickness (W3b1 brief items 1 to
 //!   3).
+//! - [`waves`]: the mean waves of each month from ERA5, read and cut (W8
+//!   brief items 1 and 2).
 //! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
@@ -45,3 +47,4 @@ pub mod source;
 pub mod synth;
 pub mod tides;
 pub mod upload;
+pub mod waves;

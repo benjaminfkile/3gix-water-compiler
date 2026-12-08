@@ -1,10 +1,12 @@
 #!/bin/sh
-# Builds the water module and publishes it to a hub (client-compute.md
-# section 2.1): uploads the module bytes (PUT /module), then puts layer
-# `water` of a space with the module's hash and the source manifest
-# given as the argument (PUT /space/{id}/layer/water).
+# Builds the modules and publishes one to a hub (client-compute.md
+# section 2.1): uploads the module bytes (PUT /module), then puts its layer
+# of a space with the module's hash and the source manifest given as the
+# argument (PUT /space/{id}/layer/{layer}).
 #
-# Usage: sh scripts/publish.sh SOURCE_MANIFEST_SHA256
+# Usage: sh scripts/publish.sh [water | waves] SOURCE_MANIFEST_SHA256
+#
+# The layer is `water` (the water module) when not named.
 #
 # The manifest hash is the one `water-tiler upload` prints; the manifest
 # and every tile it lists must already be stored on the hub.
@@ -17,6 +19,8 @@
 #   GX_SPACE_ID   the space to put the layer in
 #   GX_FRAME_ID   the frame the layer fills (default 4, the system
 #                 module's frame for this data)
+#   GX_WATER_LAYER  the id of the water layer the waves layer targets
+#                 (default water)
 #
 # The layer config (client-compute.md section 2.2): a sheet layer
 # attached to frame GX_FRAME_ID, not exclusive and not an overlay (a sheet
@@ -27,14 +31,30 @@
 # 21, as the terrain and biome layers', though the module answers every
 # cell key with an empty section and the hub does not limit surface keys
 # by it. The module fills whichever frame the record names.
+#
+# The waves layer's config: an overlay layer (not a sheet) with `target`
+# the water layer, attached to the same frame, not exclusive, usesOrigin
+# false and spanSeconds 2629746 (a twelfth of a mean year: span 0 starts
+# at the Unix epoch and the module reads the month span_index mod 12),
+# the same one input, max depth 21. Its source manifest holds the twelve
+# months' wave kinds.
 set -eu
 
 cd "$(dirname "$0")/.."
 
+layer=water
+if [ "$#" -eq 2 ]; then
+    layer=$1
+    shift
+fi
 if [ "$#" -ne 1 ]; then
-    echo "usage: sh scripts/publish.sh SOURCE_MANIFEST_SHA256" >&2
+    echo "usage: sh scripts/publish.sh [water | waves] SOURCE_MANIFEST_SHA256" >&2
     exit 2
 fi
+case "$layer" in
+    water|waves) ;;
+    *) echo "the layer is water or waves" >&2; exit 2 ;;
+esac
 manifest=$1
 case "$manifest" in
     *[!0-9a-f]*) echo "the manifest hash must be 64 lowercase hex digits" >&2; exit 2 ;;
@@ -53,7 +73,7 @@ case "$frame" in
 esac
 
 sh scripts/build-module.sh
-wasm=target/module/water.wasm
+wasm=target/module/$layer.wasm
 hash=$(sha256sum "$wasm" | cut -d ' ' -f 1)
 
 echo "== PUT /module"
@@ -68,14 +88,20 @@ case "$reply" in
     *) echo "the hub returned a hash other than $hash" >&2; exit 1 ;;
 esac
 
-config=$(printf '{"module":"%s","sourceManifest":"%s","attachment":[%s],"sheet":true,"exclusive":false,"maxDepth":{"%s":21},"spanSeconds":0,"usesOrigin":false,"inputs":[{"layer":"system","frames":[%s]}]}' \
-    "$hash" "$manifest" "$frame" "$frame" "$frame")
+if [ "$layer" = water ]; then
+    config=$(printf '{"module":"%s","sourceManifest":"%s","attachment":[%s],"sheet":true,"exclusive":false,"maxDepth":{"%s":21},"spanSeconds":0,"usesOrigin":false,"inputs":[{"layer":"system","frames":[%s]}]}' \
+        "$hash" "$manifest" "$frame" "$frame" "$frame")
+else
+    target=${GX_WATER_LAYER:-water}
+    config=$(printf '{"module":"%s","sourceManifest":"%s","attachment":[%s],"overlay":true,"target":"%s","exclusive":false,"maxDepth":{"%s":21},"spanSeconds":2629746,"usesOrigin":false,"inputs":[{"layer":"system","frames":[%s]}]}' \
+        "$hash" "$manifest" "$frame" "$target" "$frame" "$frame")
+fi
 
-echo "== PUT /space/{id}/layer/water"
+echo "== PUT /space/{id}/layer/$layer"
 echo "$config"
 curl -sS --fail-with-body -X PUT \
     -H "X-API-Key: $GX_API_KEY" \
     -H "Content-Type: application/json" \
     --data-binary "$config" \
-    "$GX_HUB_URL/space/$GX_SPACE_ID/layer/water"
+    "$GX_HUB_URL/space/$GX_SPACE_ID/layer/$layer"
 echo
