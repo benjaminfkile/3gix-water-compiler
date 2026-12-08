@@ -14,12 +14,12 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
 
-The `water` module exists for the sea (height, tides, colour) and for water on land at its mean level with constant material (below, the water module); streams, the yearly level, `ice`, and `waves` come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the four coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
+The `water` module exists for the sea (height, tides, colour) and for water on land at its mean level with constant material (below, the water module); streams, the yearly level, `ice`, and `waves` come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the five coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
 
 ## Crates
 
 - `crates/water-tiles`: the coarse tile container, the fine tiles and their state map, the grid, bilinear sampling, the synthetic world, and the determinism digest. Builds for `wasm32-unknown-unknown`. Other compilers use this crate from this repository.
-- `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, and MODIS-Aqua files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
+- `crates/water-tiler`: the native library and the `water-tiler` command: base level writer, pyramid builder, synthetic world, upload, and the readers of the EGM2008, DTU21, EOT20, MODIS-Aqua, and NOAA/NSIDC sea ice files (built with HDF5 1.14 from source, `hdf5-metno` with `static` and `zlib`, so no system package is needed).
 - `crates/water-module`: the module of layer `water` (library `water_module`: the WebAssembly module and what the CLI and tests link) and the `water-module` command.
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
@@ -51,6 +51,7 @@ Tile id: `(kind << 56) | (level << 48) | (row << 24) | col`.
 | 2 | sea surface (`sea-surface`) | 1 x `i16`: mean sea surface height above the ellipsoid, steps of 0.005 m | 2 |
 | 3 | tides (`tides`) | 34 x `i16`: for each of 17 constituents in the fixed order `2N2, J1, K1, K2, M2, M4, MF, MM, N2, O1, P1, Q1, S1, S2, SA, SSA, T2` the in-phase part then the quadrature part, steps of 0.001 m; then 1 x `u8`: 255 where the source had a value, 0 where the value was filled in from the nearest sea | 4 |
 | 4 | water optics (`water-optics`) | 5 x `u16`: chlorophyll in steps of 0.001 mg/m^3 (saturating), the diffuse attenuation at 490 nm in steps of 0.0002 per meter, and the remote sensing reflectance of bands 0, 1, 2 (long to short wavelength) in steps of 0.000002 per steradian; then 1 x `u8` valid as for tides | 3 |
+| 5 | sea ice (`sea-ice`) | 5 x `i16`: the yearly terms `mean`, `a1`, `b1`, `a2`, `b2` of the signed sea ice amount (below, sea ice), steps of 0.001 m (saturating); then 1 x `u8`: 255 where the source has terms, 0 where it has none (not filled) | 5 |
 
 An unknown kind is an error. The SI value of a stored value is `value * step` (chlorophyll in kg/m^3, so its step is 1e-9; a valid channel's step is 1/255). Sampling (`water_tiles::sample::bilinear`) reads the four nearest sample centers of a level across tile edges, with the wrap and pole rules, from tiles the caller supplies; a missing tile is an error.
 
@@ -66,6 +67,7 @@ water-tiler geoid FILE OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSx
 water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 ```
 
@@ -164,6 +166,29 @@ Resampling: every tile sample takes the source bilinearly interpolated in the so
 | `tides DIR OUT` | 3 | `DIR/<C>_ocean_eot20.nc` for all 17 constituents `2N2, J1, K1, K2, M2, M4, MF, MM, N2, O1, P1, Q1, S1, S2, SA, SSA, T2`: `lat` 1441 (-90 first), `lon` 2881 (0 to 360, the last column ignored), `real` and `imag` in centimeters at the grid points; a point is missing where both are exactly 0 | https://doi.org/10.17882/79489 |
 | `optics DIR OUT` | 4 | `AQUA_MODIS.<dates>.L3m.CU.<suite>.<product>.4km.nc`, one for each of `chlor_a`, `Kd_490`, `Rrs_667` (band 0), `Rrs_547` (band 1), `Rrs_443` (band 2): `lat` 4320 (north first), `lon` 8640 (-179.97917 first), 1/24 degree, cell centered; `chlor_a` `f32` mg/m^3, `Kd_490` `i16` with `scale_factor` 0.0002, each `Rrs_*` `i16` with `scale_factor` 0.000002 and `add_offset` 0.05; fill -32767 everywhere, a cell missing when any product is fill; a negative reflectance is stored as 0 | NASA Ocean Biology Processing Group (Earthdata login), https://doi.org/10.5067/AQUA/MODIS/L3M/CHL/2022.0 and https://doi.org/10.5067/AQUA/MODIS/L3M/KD/2022.0 |
 
+### Sea ice
+
+`sea-ice NORTH_FILE SOUTH_FILE OUT` (`water_tiler::sea_ice`) cuts kind 5: for every place at sea, how much sea ice there is through a mean year. The `ice` module (a later task) turns it into a sheet that grows and melts by rhythms.
+
+The data: the NOAA/NSIDC Climate Data Record of sea ice concentration, version 6, monthly, one NetCDF4 file per hemisphere. Concentration is measured from satellites; thickness is not in the data and is estimated here.
+
+| | North | South |
+|---|---|---|
+| grid `(time, y, x)` | 448 rows x 304 columns | 332 rows x 316 columns |
+| `x` cell centers, m | -3,837,500 to 3,737,500 | -3,937,500 to 3,937,500 |
+| `y` cell centers, m (descending) | 5,837,500 to -5,337,500 | 4,337,500 to -3,937,500 |
+| projection | polar stereographic, true scale at 70 N, central meridian 45 W | polar stereographic, true scale at 70 S, central meridian 0 |
+
+Cells of 25 km, on the ellipsoid of semi-major axis 6,378,273 m and semi-minor axis 6,356,889.449 m (not WGS84; latitudes and longitudes are used as given, with no shift between ellipsoids). `time` is days since 1970-01-01, the first day of each month. `cdr_seaice_conc_monthly` is `u8`, concentration `value * 0.01`, 255 where there is no value (a value above 100 is taken as no value too); its `scale_factor` and `_FillValue`, where present, must be 0.01 and 255. `cdr_supplementary/surface_type_mask` `(y, x)`: 50 ocean, 75 lake, 100 the hole around the pole the instrument does not see (north only), 200 coast, 250 land. The reader checks the shapes, the `x` and `y` values (within 1 m), and the type.
+
+- Month means: for each ocean cell and calendar month, the mean concentration `C_m` over the years 1991 to 2020, months without a value skipped. The pole hole is 1 in every month. Land, coast, and lake cells hold nothing, nor does an ocean cell with no value at all in some calendar month.
+- The signed amount: `g_m = H (C_m - 0.15) / 0.85` meters. It is positive where the concentration is above the 15 percent that marks the edge of the ice by convention and negative below it, so its zero crossing in time is when the ice comes and goes, and a sheet whose top follows it has ice exactly then. A cell with no ice in any month holds mean `-H 0.15 / 0.85` and zero terms and is valid: it says there is no ice there, which is not the same as no data.
+- The thickness estimate: `H` is the thickness the estimate gives full cover, 2.0 m in the north and 1.0 m in the south (typical first year and multi year ice). It is an estimate, not a measurement: real sea ice is thinner at the edge and thicker in ridges and old ice, and the record says nothing of thickness.
+- Terms: `g(t) = mean + a1 cos(w1 t) + b1 sin(w1 t) + a2 cos(w2 t) + b2 sin(w2 t)` fitted to the twelve `g_m` by least squares, `t` the Unix time in seconds of the middle of each month of 2005 (halfway between a month's first instant and the next month's), `w1` and `w2` the rates of the yearly and half yearly rhythms `SA` and `SSA` (0.0410686 and 0.0821373 degrees per hour, defined once in `water_tiles::coarse::sea_ice` and used by the water module's tide table too). The normal equations are the same for every cell and are solved once.
+- Cutting: a base level sample north of the equator reads the north grid, south of it the south grid, projected with the same `project` as the ice sheets (with this ellipsoid), bilinear between the four cell centers around its place over those that hold terms, the weights scaled to sum to 1. It is not valid, all channels 0, where none of them does or the place is outside the grid (more than half a cell past its outer centers): the tropics are outside both, and the module reads not valid as no ice. Coarser levels by the pyramid's rule for a kind with a valid channel. The cut is deterministic and the same on any thread count.
+
+Published by NOAA and NSIDC (G02202 version 6, monthly), https://doi.org/10.7265/b18j-z797.
+
 ### The ice sheets (BedMachine)
 
 BedMachine Antarctica (version 4) and BedMachine Greenland (version 7) give the ice of the two great ice sheets and the rock under it, measured by radar and interpolated. `water_tiler::ice_sheet` reads them, and the fine tile cut takes them with `--ice-south` and `--ice-north` (below, cutting the ice sheets). Each is a NetCDF4 file:
@@ -177,7 +202,7 @@ BedMachine Antarctica (version 4) and BedMachine Greenland (version 7) give the 
 
 Both on the WGS84 ellipsoid. Variables, each `(y, x)`: `mask` `i8` (0 ocean, 1 land without ice, 2 grounded ice, 3 floating ice; 4 in the south is a lake under the ice, 4 in the north is land that is not part of the sheet); `surface`, `thickness`, `bed`, `geoid` `f32` meters above the geoid the file carries; `firn` `f32` meters, south only. -9999 is fill everywhere, with or without a fill attribute. `x` and `y` (`i32` meters) are read from the file and must be evenly spaced; the projection is the one of the sheet named (`south` or `north`), not read from attributes.
 
-- Projection (`project`): ellipsoidal polar stereographic with a standard parallel (Snyder, Map Projections: A Working Manual, equations 21-33, 21-34, 15-9, 14-15), with only `+ - * / sqrt` and the core library's deterministic `sin`, `cos`, `exp`; the one power, of a ratio between 0.84 and 1, goes through its logarithm by the series of `2 atanh((r - 1) / (r + 1))`. It matches fixed points to 1 mm.
+- Projection (`project`): ellipsoidal polar stereographic with a standard parallel (Snyder, Map Projections: A Working Manual, equations 21-33, 21-34, 15-9, 14-15), on the ellipsoid and with the angles of a parameter set (`Polar`: the two sheets on WGS84, and the two grids of the sea ice record below), with only `+ - * / sqrt` and the core library's deterministic `sin`, `cos`, `exp`; the one power, of a ratio between 0.84 and 1, goes through its logarithm by the series of `2 atanh((r - 1) / (r + 1))`. It matches fixed points to 1 mm.
 - Top: `surface + geoid`, and in the south `+ firn` (the stored surface there has the air of the firn taken out; adding it back gives the real top), meters above the ellipsoid. Thickness: `thickness`, and in the south `+ firn`. Cells whose mask is 0 or 1 (or 4 in the north), or whose values are fill, hold no ice.
 - Memory: the reader keeps a class (`u8`), a top (`f32`), and a thickness (`f32`) for every cell, 9 bytes a cell: about 1.6 GB for the south (177.8 million cells) and 1.7 GB for the north (187.5 million cells).
 - Sampling (`IceSheet::sample`): none outside the grid. The class is the nearest cell's: 2 (and 4 in the south) land ice (class 5), 3 floating ice (class 6), otherwise no ice (class 0, distinct from outside the grid). Top and thickness are bilinear between the four cell centers around the point, over those that hold ice, their weights scaled to sum to 1.
@@ -304,6 +329,7 @@ The coarse kinds and the fine tiles are cut from these datasets (`plan.md`, data
 | 2 sea surface | DTU21 mean sea surface | CC BY 4.0 | Andersen 2022, doi 10.11583/DTU.19383221.v2 |
 | 3 tides | EOT20 tides | CC BY 4.0 | Hart-Davis et al. 2021, doi 10.17882/79489 and doi 10.5194/essd-13-3869-2021 |
 | 4 water optics | Water colour and clarity: MODIS-Aqua chlorophyll and Kd490 (NASA) | no restrictions (NASA's default), citation asked | doi 10.5067/AQUA/MODIS/L3M/CHL/2022.0 and doi 10.5067/AQUA/MODIS/L3M/KD/2022.0 |
+| 5 sea ice | Sea ice concentration (NOAA/NSIDC climate data record G02202 version 6, monthly) | "No constraints on data access or use", citation required | Meier et al. 2026, doi 10.7265/b18j-z797 |
 | fine tiles, depth | GLOBathy lake depth | CC0 1.0 (the data records; the paper is CC BY 4.0) | Khazaei et al. 2022, doi 10.6084/m9.figshare.c.5243309.v1 |
 | fine tiles, ice sheets | BedMachine Antarctica version 4 and Greenland version 7 | no restrictions, citation required | Morlighem 2026, doi 10.5067/POJQI54A45HX and doi 10.5067/7U2049INNRMP |
 | fine tiles | Copernicus DEM GLO-30 with its water body mask | the Copernicus DEM licence (its own text; use, change, and redistribution allowed, commercial too) | "produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved", and "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30"; both pass on to whoever receives the tiles |

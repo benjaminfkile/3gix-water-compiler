@@ -212,6 +212,15 @@ const OPTICS_CHANNELS: [Channel; 6] = [
     VALID_CHANNEL,
 ];
 
+const SEA_ICE_CHANNELS: [Channel; 6] = {
+    let mut c = [Channel {
+        ty: ValueType::I16,
+        step: 0.001,
+    }; 6];
+    c[5] = VALID_CHANNEL;
+    c
+};
+
 /// Kind 1: geoid height above the ellipsoid, meters.
 pub const GEOID: Kind = Kind {
     id: 1,
@@ -251,8 +260,49 @@ pub const WATER_OPTICS: Kind = Kind {
     valid: Some(5),
 };
 
+/// Kind 5: sea ice, the yearly terms of the signed amount in meters
+/// (module documentation, kinds), then valid.
+pub const SEA_ICE: Kind = Kind {
+    id: 5,
+    name: "sea-ice",
+    channels: &SEA_ICE_CHANNELS,
+    base_level: 5,
+    valid: Some(5),
+};
+
 /// Every kind, in kind order.
-pub const KINDS: [&Kind; 4] = [&GEOID, &SEA_SURFACE, &TIDES, &WATER_OPTICS];
+pub const KINDS: [&Kind; 5] = [&GEOID, &SEA_SURFACE, &TIDES, &WATER_OPTICS, &SEA_ICE];
+
+/// Channels of the sea ice kind, by name, and the rates of its terms.
+pub mod sea_ice {
+    /// The mean of the signed amount.
+    pub const MEAN: usize = 0;
+    /// The cosine term of the yearly rhythm.
+    pub const A1: usize = 1;
+    /// The sine term of the yearly rhythm.
+    pub const B1: usize = 2;
+    /// The cosine term of the half yearly rhythm.
+    pub const A2: usize = 3;
+    /// The sine term of the half yearly rhythm.
+    pub const B2: usize = 4;
+    /// The valid channel.
+    pub const VALID: usize = 5;
+
+    /// The rate of the yearly rhythm, the tidal constituent `SA`, degrees
+    /// per hour. The water module's tide table uses this same value.
+    pub const W1_DEGREES_PER_HOUR: f64 = 0.0410686;
+
+    /// The rate of the half yearly rhythm, the tidal constituent `SSA`,
+    /// degrees per hour. The water module's tide table uses this same
+    /// value.
+    pub const W2_DEGREES_PER_HOUR: f64 = 0.0821373;
+
+    /// A rate in degrees per hour as radians per second: `d * (pi / 180) /
+    /// 3600`.
+    pub fn radians_per_second(degrees_per_hour: f64) -> f64 {
+        degrees_per_hour * (core::f64::consts::PI / 180.0) / 3600.0
+    }
+}
 
 /// Channels of the water optics kind, by name.
 pub mod optics {
@@ -725,7 +775,10 @@ mod tests {
         assert_eq!(TIDES.channels.len(), 35);
         assert_eq!(CONSTITUENTS[tide_channel(4, false) / 2], "M2");
         assert_eq!(tide_channel(4, true), 9);
-        assert_eq!(Kind::from_id(5), Err(TileError::UnknownKind(5)));
+        assert_eq!(SEA_ICE.raw_len(), 16 + (5 * 2 + 1) * 57600);
+        assert_eq!(Kind::from_id(5), Ok(&SEA_ICE));
+        assert_eq!(Kind::from_name("sea-ice"), Some(&SEA_ICE));
+        assert_eq!(Kind::from_id(6), Err(TileError::UnknownKind(6)));
         assert_eq!(Kind::from_name("tides"), Some(&TIDES));
         for (i, k) in KINDS.iter().enumerate() {
             assert_eq!(usize::from(k.id), i + 1);

@@ -9,6 +9,7 @@
 //! water-tiler sea-surface FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
+//! water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
 //! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
 //! water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
@@ -54,7 +55,9 @@
 //! [`water_tiler::tides`], [`water_tiler::optics`]) and write the base level
 //! tiles of its kind into `OUT`, only those touching `--box` (degrees) when
 //! it is given; `finish` then builds the rest once the whole base level is
-//! there. `sample` prints every channel of a kind (by name) at one point
+//! there. `sea-ice` reads the two files of the NOAA/NSIDC sea ice
+//! concentration record, north then south ([`water_tiler::sea_ice`]), and
+//! writes the base level tiles of kind 5 the same way. `sample` prints every channel of a kind (by name) at one point
 //! (degrees) from the base level tiles in `OUT`, to check a cut.
 //!
 //! `finish` builds, for every kind whose base level tiles are in `<dir>`,
@@ -90,6 +93,7 @@ const USAGE: &str = "usage:
   water-tiler sea-surface FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
+  water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
   water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
   water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
@@ -142,6 +146,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some(cmd @ ("geoid" | "sea-surface" | "tides" | "optics")) => cut_command(cmd, &args[1..]),
+        Some("sea-ice") => sea_ice_command(&args[1..]),
         Some("sample") => sample_command(&args[1..]),
         Some("ice-sample") => ice_sample(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
@@ -375,6 +380,44 @@ fn cut_command(cmd: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Reads the two sea ice files and writes kind 5's base level tiles.
+fn sea_ice_command(args: &[String]) -> Result<(), String> {
+    use water_tiler::sea_ice::{self, Layout};
+    let mut rest = Vec::new();
+    let mut region = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--box" {
+            let v = it.next().ok_or(USAGE)?;
+            region = Some(Region::parse(v).map_err(|e| e.to_string())?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let (positional, grid, opts) = parse_many(&rest)?;
+    let [north, south, out] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    let start = Instant::now();
+    let e = |e: water_tiler::source::SourceError| e.to_string();
+    let north = sea_ice::read(north, Layout::NORTH).map_err(e)?;
+    let south = sea_ice::read(south, Layout::SOUTH).map_err(e)?;
+    let held = |g: &sea_ice::SeaIceGrid| g.terms.iter().filter(|t| t.is_some()).count();
+    println!(
+        "sea-ice: read, {} north and {} south cells hold terms, {:.2} s",
+        held(&north),
+        held(&south),
+        start.elapsed().as_secs_f64()
+    );
+    let (written, skipped) =
+        sea_ice::cut(out, grid, &north, &south, region.as_ref(), opts.threads).map_err(e)?;
+    println!(
+        "sea-ice: base level: {written} tiles written, {skipped} already present, {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 fn print_report(what: &str, r: &Report, start: Instant) {
     println!(
         "{what}: {} tiles ({} coarse written, {} already present), {} tile bytes, {:.2} s",
@@ -397,7 +440,8 @@ fn ice_sample(args: &[String]) -> Result<(), String> {
     let (lat, lon) = (deg(lat)?, deg(lon)?);
     let start = Instant::now();
     let ice = IceSheet::open(&PathBuf::from(file), sheet).map_err(|e| e.to_string())?;
-    let (x, y) = water_tiler::ice_sheet::project(sheet, lat.to_radians(), lon.to_radians());
+    let (x, y) =
+        water_tiler::ice_sheet::project(&sheet.projection(), lat.to_radians(), lon.to_radians());
     println!("x {x:.3} m, y {y:.3} m");
     match ice.sample(lat.to_radians(), lon.to_radians()) {
         None => println!("outside the grid"),
