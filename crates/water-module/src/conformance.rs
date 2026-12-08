@@ -45,7 +45,7 @@ pub struct Vector {
 }
 
 /// The vectors.
-pub const VECTORS: [Vector; 14] = [
+pub const VECTORS: [Vector; 17] = [
     v(
         "01-level0",
         "s-4-0-0-0-0",
@@ -71,7 +71,7 @@ pub const VECTORS: [Vector; 14] = [
     v(
         "07-dry",
         "s-4-3-8-128-201",
-        "no water: the empty sheet tile",
+        "no water all round: the empty sheet tile flagged ENDS",
     ),
     v(
         "08-antimeridian",
@@ -91,6 +91,21 @@ pub const VECTORS: [Vector; 14] = [
         "14-floating-front",
         "s-4-0-12-2801-2459",
         "the front of floating ice: the sea under it at the ice's underside, no rhythm terms there",
+    ),
+    v(
+        "15-ends",
+        "s-4-3-3-1-1",
+        "dry land all round: the empty sheet tile flagged ENDS, no sources",
+    ),
+    v(
+        "16-below-ends",
+        "s-4-3-6-9-10",
+        "a key below 15-ends: also the empty sheet tile flagged ENDS",
+    ),
+    v(
+        "17-empty-near-water",
+        "s-4-3-5-0-8",
+        "no water in the tile but water within its widened box: the empty sheet tile without ENDS",
     ),
 ];
 

@@ -64,7 +64,7 @@ pub fn level(grid: &Grid, kind: &Kind, key: &SurfaceKey) -> u8 {
 }
 
 /// The latitude and longitude box of the tile's vertices `0` to `64`.
-fn region(key: &SurfaceKey) -> (f64, f64, f64, f64) {
+pub fn region(key: &SurfaceKey) -> (f64, f64, f64, f64) {
     bounds_of(key, 0, TILE_QUADS as i64)
 }
 

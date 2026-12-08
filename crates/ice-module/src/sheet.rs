@@ -39,7 +39,7 @@ use gx_core::sheet::{
     self, SheetTile, State, PARENT_RHYTHM_SIDE, PARENT_RHYTHM_STEP, PARENT_TOP_SIDE,
     PARENT_VERTICES, RHYTHM_SIDE, RHYTHM_STEP, TILE_VERTICES, TOP_SIDE,
 };
-use water_module::optics::{byte, ClarityCodes};
+use water_module::optics::{albedo16, byte, ClarityCodes};
 use water_module::sheet::{
     region, spacing, stored_terms, tide_terms, Grids, Levels, Samples, Sources,
 };
@@ -157,9 +157,7 @@ impl SeaIce {
     /// The most `g` reaches in the year, at most: `mean + sqrt(a1^2 +
     /// b1^2) + sqrt(a2^2 + b2^2)`. Sea ice is present where it is above 0.
     pub fn peak(&self) -> f64 {
-        self.mean
-            + (self.a1 * self.a1 + self.b1 * self.b1).sqrt()
-            + (self.a2 * self.a2 + self.b2 * self.b2).sqrt()
+        water_tiles::sea_ice_limits::peak(self.mean, self.a1, self.b1, self.a2, self.b2)
     }
 }
 
@@ -302,7 +300,7 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
     let (parent_top, _) = p.fill(|k| own_top(src, &p, &par, k))?;
 
     let clarity_code = ClarityCodes::new().code(EXTINCTION);
-    let (land, sea) = (ICE_ALBEDO.map(byte), SEA_ICE_ALBEDO.map(byte));
+    let (land, sea) = (ICE_ALBEDO.map(albedo16), SEA_ICE_ALBEDO.map(albedo16));
     let (mut albedo, mut presence) = (Vec::new(), Vec::new());
     for j in 0..TILE_VERTICES {
         for i in 0..TILE_VERTICES {
@@ -357,11 +355,12 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
     }))
 }
 
-/// The sheet tile bytes of `key`: [`tile`] encoded with zstd, or the empty
+/// The sheet tile bytes of `key`: [`tile`] encoded with zstd as a tile of
+/// version 3 (16 bit albedo, `matter-format.md` section 13.3), or the empty
 /// sheet tile.
 pub fn encode(key: &SurfaceKey, src: &Sources<'_>) -> Result<Vec<u8>, TileError> {
     Ok(match tile(key, src)? {
-        Some(t) => sheet::encode(&t, Compression::Zstd),
+        Some(t) => sheet::encode_v3(&t, Compression::Zstd),
         None => sheet::encode_empty(key),
     })
 }

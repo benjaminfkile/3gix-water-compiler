@@ -3,56 +3,56 @@
     "01-level0": {
       "key": "s-4-0-0-0-0",
       "origin_utc_ms": 0,
-      "sha256": "b83efe5c831f43e2cf04c6fdf5ec9b082509d48b68734cfe5e40de57f6ed6288",
+      "sha256": "5cc573477bd91bad1bbd656033602a57330b73f97aeac9cd9a109469a744d9a6",
       "sources": ["0x0208000000000000", "0x0308000000000000", "0x0408000000000000", "0x800a000000000000"],
       "why": "open sea at level 0: face 0, sea and land"
     },
     "02-sea-level3": {
       "key": "s-4-0-3-4-3",
       "origin_utc_ms": 0,
-      "sha256": "84044d83e27bdf20d9d13aa8d1f6bce0e55d1f58ca842692e78094d88b2ef2cc",
+      "sha256": "ee482b88f7e33df19c294968e4adcbd9a4dab234c0bcbe2f3b23baf88e15a8df",
       "sources": ["0x0205000002000005", "0x0205000002000006", "0x0205000003000005", "0x0205000003000006", "0x0206000001000002", "0x0206000001000003", "0x0308000000000000", "0x0405000002000005", "0x0405000002000006", "0x0405000003000005", "0x0405000003000006", "0x8009000000000001", "0x800a000000000000"],
       "why": "open sea at level 3"
     },
     "03-sea-level8": {
       "key": "s-4-0-8-128-116",
       "origin_utc_ms": 0,
-      "sha256": "e8274a3153adedb6b1163535d2bd9e65e200c3f019c461a7b1df6a329654b3b2",
+      "sha256": "6ba245f5cea91daad44684559cf631d96c98ea3cc81c4eab5e68d96b83858d15",
       "sources": ["0x020200001700002c", "0x020200001700002d", "0x030400000500000b", "0x040300000b000016", "0x800400001700002c", "0x800400001700002d", "0x800500000b000016"],
       "why": "open sea at level 8"
     },
     "04-sea-level14": {
       "key": "s-4-0-14-8192-7480",
       "origin_utc_ms": 0,
-      "sha256": "f255d1af2558020bac58eb175822ce04865415e252406a40f10e14aec0a29acc",
+      "sha256": "163832547c57ebcf9d337b9c14181591149158086e70d666d73a7af760a808c0",
       "sources": ["0x020200001700002c", "0x020200001700002d", "0x030400000500000b", "0x040300000b000016"],
       "why": "open sea at level 14: fine level 0"
     },
     "05-coast": {
       "key": "s-4-0-12-2801-2449",
       "origin_utc_ms": 0,
-      "sha256": "41a6eb931f6cec4c900ca52603a9de6886aa16069f4f587105cedb34e024df0a",
+      "sha256": "a3a17546b9db1e0f54240b5964fae778ca2d80ad7c7a6423daf9c9cb76472446",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0403000009000019", "0x800000013d000320", "0x800000013e000320", "0x800100009e000190", "0x800100009f000190"],
       "why": "a coast: the sea's top carried level over the land"
     },
     "06-lake": {
       "key": "s-4-0-11-1406-1225",
       "origin_utc_ms": 0,
-      "sha256": "d191c8bbc609fb17ec3c22cf8e39a02fddb64df35943f2d9c80ad20b9c932a35",
+      "sha256": "ecf3d564a73db107b7cd5f5711239c2e70a160a20ca3505b127b523dff0cacdf",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0403000009000019", "0x800100009e000190", "0x800100009e000191", "0x800100009f000190", "0x800100009f000191", "0x800200004f0000c8"],
       "why": "a lake: its own top, fresh water, no rhythms"
     },
     "07-dry": {
       "key": "s-4-3-8-128-201",
       "origin_utc_ms": 0,
-      "sha256": "dcbff53ace4789903cc7906822d2d7173b65f10460b6d0730698df181ace264c",
+      "sha256": "9d73cb28deac76b2de25b2c9914eedf3364884c33562bb9f7ec61d676aed887c",
       "sources": [],
-      "why": "no water: the empty sheet tile"
+      "why": "no water all round: the empty sheet tile flagged ENDS"
     },
     "08-antimeridian": {
       "key": "s-4-1-6-31-13",
       "origin_utc_ms": 0,
-      "sha256": "a4cc71fec90a2ffe09e0d4208d8539c89eb752f91bb052a2920b2ac0e3b2a11a",
+      "sha256": "5a3f8277dd66db5ca63b89d972925b0cdadea7be88619865c626967ba3d47549",
       "sources": ["0x020200001d000000", "0x020200001d000059", "0x020200001e000000", "0x020200001e000059", "0x020300000e000000", "0x020300000e00002c", "0x020300000f000000", "0x020300000f00002c", "0x0305000003000000", "0x030500000300000b", "0x0306000001000000", "0x0306000001000005", "0x040300000e000000", "0x040300000e00002c", "0x040300000f000000", "0x040300000f00002c", "0x8006000007000000", "0x8006000007000016", "0x8007000003000000", "0x800700000300000b"],
       "why": "a tile on the 180 degree line, reading both sides of it"
     },
@@ -94,9 +94,30 @@
     "14-floating-front": {
       "key": "s-4-0-12-2801-2459",
       "origin_utc_ms": 0,
-      "sha256": "63a3da8de6e60debbb5779d6b26ee51f15b8755b0786a519fd7d2f5a59281450",
+      "sha256": "702069a7005a95289208b6bd2f4790f1dac1fd0cbeca5d50e918ebea260111fe",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0403000009000019", "0x800000013c000320", "0x800000013d000320", "0x800100009e000190"],
       "why": "the front of floating ice: the sea under it at the ice's underside, no rhythm terms there"
+    },
+    "15-ends": {
+      "key": "s-4-3-3-1-1",
+      "origin_utc_ms": 0,
+      "sha256": "350d60a993824507d981e9c806c750e55cb58ba9438c9d45910edeab181b37e3",
+      "sources": [],
+      "why": "dry land all round: the empty sheet tile flagged ENDS, no sources"
+    },
+    "16-below-ends": {
+      "key": "s-4-3-6-9-10",
+      "origin_utc_ms": 0,
+      "sha256": "6c4c745e9e76877d07160cfc26337285f30de8b64b980be9c4047e5f73b514c4",
+      "sources": [],
+      "why": "a key below 15-ends: also the empty sheet tile flagged ENDS"
+    },
+    "17-empty-near-water": {
+      "key": "s-4-3-5-0-8",
+      "origin_utc_ms": 0,
+      "sha256": "6c5649228a1a6458e11dcdf8ff59bf81ea33f23f2792e92714d4499b286d15cc",
+      "sources": ["0x020300000d000005", "0x0204000006000002", "0x0306000001000000", "0x0307000000000000", "0x040300000d000005", "0x8007000003000001", "0x8008000001000000"],
+      "why": "no water in the tile but water within its widened box: the empty sheet tile without ENDS"
     }
   }
 }

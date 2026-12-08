@@ -267,10 +267,11 @@ fn sea_ice_comes_and_goes_with_the_year() {
 
 #[test]
 fn sea_without_ice_and_dry_land_are_empty() {
-    for k in ["s-4-4-8-178-111", "s-4-3-8-128-201"] {
-        let (ice, _) = both(k);
-        assert_eq!(ice, sheet::encode_empty(&surface(k)), "{k}");
-    }
+    let (ice, _) = both("s-4-4-8-178-111");
+    assert_eq!(ice, sheet::encode_empty(&surface("s-4-4-8-178-111")));
+    // Dry land all round: empty, flagged ENDS.
+    let (ice, _) = both("s-4-3-8-128-201");
+    assert_eq!(ice, sheet::encode_empty_ends(&surface("s-4-3-8-128-201")));
     assert!(sources(
         &fixture::frame(),
         states::compiled(),

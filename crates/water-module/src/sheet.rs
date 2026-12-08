@@ -50,7 +50,7 @@ use water_tiles::fine::{self, class, FineKey, FineSample, FineTile, FINE_LEVELS}
 use water_tiles::state::{StateMap, TileState};
 use water_tiles::{bilinear, level_for, tiles_for_region, Grid, Tile, TileError};
 
-use crate::optics::{self, byte, ClarityCodes};
+use crate::optics::{self, albedo16, byte, ClarityCodes};
 use crate::tide::{self, RHYTHMS, TABLE};
 pub use surface_geo::vertex::{bounds, holds_pole, lat_lon, spacing, ANGLE_MARGIN};
 
@@ -565,10 +565,10 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
     // Material at the 65 x 65 vertices, from the nearest wet vertex.
     let codes = ClarityCodes::new();
     let fresh = (
-        optics::FRESH_ALBEDO.map(byte),
+        optics::FRESH_ALBEDO.map(albedo16),
         optics::FRESH_EXTINCTION.map(|k| codes.code(k)),
     );
-    let mut cache: BTreeMap<usize, ([u8; 3], [u8; 3])> = BTreeMap::new();
+    let mut cache: BTreeMap<usize, ([u16; 3], [u8; 3])> = BTreeMap::new();
     let (mut albedo, mut clarity, mut presence) = (Vec::new(), Vec::new(), Vec::new());
     let (mut wet, mut ocean) = (0usize, 0usize);
     for j in 0..TILE_VERTICES {
@@ -603,7 +603,7 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
                         g(channel::RRS0 + 2)?,
                     ];
                     let m = (
-                        optics::ocean_albedo(rrs).map(byte),
+                        optics::ocean_albedo(rrs).map(albedo16),
                         optics::ocean_extinction(kd).map(|k| codes.code(k)),
                     );
                     cache.insert(from, m);
@@ -666,11 +666,12 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
     }))
 }
 
-/// The sheet tile bytes of `key`: [`tile`] encoded with zstd, or the empty
-/// sheet tile.
+/// The sheet tile bytes of `key`: [`tile`] encoded with zstd as a tile of
+/// version 3 (16 bit albedo, `matter-format.md` section 13.3), or the
+/// empty sheet tile.
 pub fn encode(key: &SurfaceKey, src: &Sources<'_>) -> Result<Vec<u8>, TileError> {
     Ok(match tile(key, src)? {
-        Some(t) => sheet::encode(&t, Compression::Zstd),
+        Some(t) => sheet::encode_v3(&t, Compression::Zstd),
         None => sheet::encode_empty(key),
     })
 }

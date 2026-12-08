@@ -22,7 +22,7 @@ use water_tiles::grid::TILE_SAMPLES;
 use water_tiles::Tile;
 use waves_module::agitation::{height_code, length_code, month, wave_length};
 use waves_module::conformance::{files, VECTORS};
-use waves_module::{compile, fixture, sources, GRID};
+use waves_module::{compile, dry, fixture, sources, GRID};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/waves");
 
@@ -164,8 +164,9 @@ fn direction_at_a_pole() {
 
 #[test]
 fn east_stays_east_across_180_degrees() {
-    // The first level 6 tile of the row y = 20 of the side faces with
-    // vertices on both sides of the 180 degree line.
+    // The first level 6 tile of the side faces, by row from y = 20, with
+    // vertices on both sides of the 180 degree line, over sea by the state
+    // map (no sea, no waves).
     let across = |key: &SurfaceKey| {
         let (mut west, mut east) = (false, false);
         for j in 0..TILE_VERTICES as i64 {
@@ -178,8 +179,12 @@ fn east_stays_east_across_180_degrees() {
         west && east
     };
     let key = (0..4u8)
-        .flat_map(|f| (0..64u32).map(move |x| SurfaceKey::new(4, f, 6, x, 20).unwrap()))
-        .find(across)
+        .flat_map(|f| {
+            (0..64u32).flat_map(move |y| {
+                (0..64u32).map(move |x| SurfaceKey::new(4, f, 6, x, (y + 20) % 64).unwrap())
+            })
+        })
+        .find(|k| across(k) && !dry(k))
         .expect("a tile on the 180 degree line");
     check_direction(&key, 1.0, 0.0);
     check_direction(&key, 0.3, -0.9);
@@ -187,13 +192,21 @@ fn east_stays_east_across_180_degrees() {
 
 #[test]
 fn a_key_over_land_only_is_empty() {
+    // Dry land all round by the state map: no sources, the empty overlay
+    // tile flagged ENDS.
     let key = surface("s-4-0-6-50-6");
     let ids = sources(&GRID, &fixture::frame(), 5, &ChunkKey::Surface(key));
-    assert!(!ids.is_empty());
-    assert!(matches!(
-        run(&key, 5, &fixture::tiles(&ids)),
-        Overlay::Empty(_)
-    ));
+    assert!(ids.is_empty());
+    assert!(matches!(run(&key, 5, &[]), Overlay::Empty(_)));
+    let bytes = compile(
+        &GRID,
+        &fixture::frame(),
+        5,
+        &ChunkKey::Surface(key),
+        std::iter::empty(),
+    )
+    .unwrap();
+    assert_eq!(bytes, overlay::encode_empty_ends(&key));
 }
 
 #[test]

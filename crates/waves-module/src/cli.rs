@@ -70,6 +70,9 @@ pub fn describe(store: &Store, span: u64, key: &ChunkKey) -> Result<String, Stri
         return Ok(format!("{key}: {} bytes", bytes.len()));
     };
     let t = match overlay::decode(s, &bytes).map_err(|e| e.to_string())? {
+        Overlay::Empty(_) if overlay::ends(&bytes) => {
+            return Ok(format!("{key}: {} bytes, empty, flagged ENDS", bytes.len()))
+        }
         Overlay::Empty(_) => return Ok(format!("{key}: {} bytes, empty", bytes.len())),
         Overlay::Tile(t) => t,
     };

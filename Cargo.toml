@@ -10,9 +10,9 @@ publish = false
 # Pinned by revision, the one the hub pins (native/GX_CORE_REV). Without default
 # features: the library's own C ABI and wasm-bindgen exports would bring
 # imports into a module (core docs/modules.md).
-gx-core = { git = "https://github.com/benjaminfkile/3gix-core", rev = "57e030f00d3aad406c17cd02c6ffbd11687af8ba", default-features = false }
+gx-core = { git = "https://github.com/benjaminfkile/3gix-core", rev = "962c1fa16792e0c9e037691008d0861b23483859", default-features = false }
 # The module ABI guest kit (core docs/modules.md), from the same revision.
-gx-module-guest = { git = "https://github.com/benjaminfkile/3gix-core", rev = "57e030f00d3aad406c17cd02c6ffbd11687af8ba" }
+gx-module-guest = { git = "https://github.com/benjaminfkile/3gix-core", rev = "962c1fa16792e0c9e037691008d0861b23483859" }
 # The same pin as gx-core (core docs/determinism.md): the compressed tile
 # bytes depend on the zstd crate, its bundled C library, and the level.
 zstd = "=0.14.0"

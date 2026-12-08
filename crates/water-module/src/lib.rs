@@ -16,6 +16,8 @@
 //!   reads ([`sheet::sources`]); `gx_compile` answers every key
 //!   ([`compile`]).
 //! - [`states`]: the state map of the cut the module reads, compiled in.
+//! - [`ends`]: which keys get the empty tile flagged ENDS, shared with the
+//!   waves and ice modules.
 //! - [`frame`]: which frame the module fills, from the frame record, and
 //!   [`geodesy`]: the WGS84 ellipsoid and a deterministic inverse tangent,
 //!   both from the `surface-geo` crate the waves module shares.
@@ -40,7 +42,13 @@
 //! compiles its presence map, so a new cut of the fine tiles is a new
 //! module version. `gx_sources` lists only fine tiles the map stores, and
 //! nothing for a key whose fine tiles are all dry; `gx_compile` reads the
-//! same map, so it is given no state map tile. The grids are the map's
+//! same map, so it is given no state map tile.
+//!
+//! Sheet tiles are of version 3 (`matter-format.md` section 13.3: 16 bit
+//! albedo). ENDS (W11 brief item 3, `matter-format.md` section 13.5): a
+//! surface key of the frame whose widened box touches only all dry fine
+//! tiles ([`ends::dry_ends`]) is answered `sheet::encode_empty_ends`
+//! and lists no sources; every tile below it would be empty too. The grids are the map's
 //! ([`sheet::Grids::of_states`]), the real ones for the compiled map.
 
 #![warn(missing_docs)]
@@ -49,6 +57,7 @@
 pub mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod conformance;
+pub mod ends;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixture;
 pub mod optics;
@@ -82,10 +91,14 @@ pub struct WaterModule;
 
 /// The tiles `key` reads in `frame` over the state map `states` (the
 /// module's own is [`states::compiled`]): the surface keys of the frame
-/// only (see [`sheet::sources`]).
+/// only (see [`sheet::sources`]), and none for a key answered with ENDS
+/// ([`ends::dry_ends`]).
 pub fn sources(frame: &Frame, states: &StateMap, key: &ChunkKey) -> Vec<u64> {
     match (key, Grids::of_states(states)) {
         (ChunkKey::Surface(s), Some(g)) if s.frame_id == frame.frame_id => {
+            if ends::dry_ends(states, s) {
+                return Vec::new();
+            }
             sheet::sources(&g, states, s)
         }
         _ => Vec::new(),
@@ -94,9 +107,28 @@ pub fn sources(frame: &Frame, states: &StateMap, key: &ChunkKey) -> Vec<u64> {
 
 /// The answer to `key` in `frame` from the passed tiles `(id, bytes)` over
 /// the state map `states` (see the crate documentation). A surface key
-/// whose fine tiles are all dry is the empty sheet tile, read from the map
-/// alone.
+/// whose widened box touches only all dry fine tiles is the empty
+/// sheet tile flagged ENDS ([`ends::dry_ends`]); one whose fine tiles are
+/// all dry is the empty sheet tile; both are read from the map alone.
 pub fn compile<'a>(
+    frame: &Frame,
+    states: &StateMap,
+    key: &ChunkKey,
+    tiles: impl Iterator<Item = (u64, &'a [u8])>,
+) -> Result<Vec<u8>, String> {
+    match key {
+        ChunkKey::Surface(s) if s.frame_id == frame.frame_id && ends::dry_ends(states, s) => {
+            Ok(gx_core::sheet::encode_empty_ends(s))
+        }
+        _ => compile_plain(frame, states, key, tiles),
+    }
+}
+
+/// The answer to `key` by the path without ENDS: what [`compile`] answers
+/// for every key it does not answer with ENDS, and for a key it does, what
+/// it would answer without ENDS (the tests check that this is empty for
+/// every tile below an ENDS tile).
+pub fn compile_plain<'a>(
     frame: &Frame,
     states: &StateMap,
     key: &ChunkKey,
