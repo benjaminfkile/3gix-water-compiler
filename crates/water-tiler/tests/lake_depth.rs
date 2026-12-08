@@ -1,5 +1,5 @@
 //! Lake depth from GLOBathy (W2b brief item 4) on synthetic rasters written
-//! by the test in the GLOBathy layout (one band of `f32`, LZW, one row per
+//! by the test in the GLOBathy layout (one band of `f32`, LZW, one or more rows per
 //! strip, pixel scale 1/3600 degree, the tiepoint at pixel (0, 0)): the
 //! index, the pixel rule at the edges and across the 180 degree line, a
 //! small grid band whose every sample's depth is compared with an
@@ -36,7 +36,9 @@ fn write_raster(path: &Path, west: f64, north: f64, w: u32, h: u32, v: &[f32], s
         .unwrap()
         .with_compression(Compression::Lzw);
     let mut img = enc.new_image::<colortype::Gray32Float>(w, h).unwrap();
-    img.rows_per_strip(1).unwrap();
+    // Real files have one row a strip (the largest lakes) or several: the
+    // rasters of these tests cover both.
+    img.rows_per_strip(1 + (w + h) % 4).unwrap();
     img.encoder()
         .write_tag(Tag::ModelPixelScaleTag, &[scale, scale, 0.0][..])
         .unwrap();

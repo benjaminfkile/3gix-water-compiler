@@ -5,7 +5,8 @@
 //! `<bucket>/<from>_<to>/<id>_bathymetry.tif` (`id` a positive integer,
 //! the lake's number). Each file is one band of `f32`, depth in meters,
 //! positive down, nodata -9999 outside the lake; LZW compressed strips of
-//! one row each, no predictor; north row first; pixel is area;
+//! any number of rows each (one for the largest lakes, several or the whole
+//! image for the rest), no predictor; north row first; pixel is area;
 //! `ModelPixelScale` 1/3600 degree both ways; `ModelTiepoint` gives the
 //! longitude of the west edge and the latitude of the north edge of pixel
 //! (0, 0). A raster covers its lake's bounding box, so rasters of
@@ -40,7 +41,7 @@
 //! # Memory
 //!
 //! A raster is never decoded whole: [`LakeDepth::fill`] reads only the
-//! rows a tile samples, one strip (one row) at a time.
+//! rows a tile samples, one strip at a time.
 
 use std::fmt;
 use std::fs;
@@ -170,7 +171,7 @@ fn open(path: &Path) -> Result<Decoder<BufReader<fs::File>>, String> {
 }
 
 /// Reads a raster's header and checks it is the GLOBathy layout (module
-/// documentation): one band of 32 bit floats in strips of one row, pixel
+/// documentation): one band of 32 bit floats in strips, pixel
 /// scale 1/3600 degree both ways, the tiepoint at pixel (0, 0). Returns
 /// `(west, north, width, height)`.
 pub fn read_header(path: &Path) -> Result<(f64, f64, u32, u32), String> {
@@ -195,8 +196,8 @@ pub fn read_header(path: &Path) -> Result<(f64, f64, u32, u32), String> {
             "not 32 bit float samples (bits {bits:?}, sample format {format})"
         )));
     }
-    if d.get_chunk_type() != ChunkType::Strip || unsigned(&mut d, Tag::RowsPerStrip, 0)? != 1 {
-        return Err(bad("not strips of one row".into()));
+    if d.get_chunk_type() != ChunkType::Strip {
+        return Err(bad("not in strips".into()));
     }
     let scale = d
         .get_tag_f64_vec(Tag::ModelPixelScaleTag)
@@ -395,6 +396,7 @@ impl LakeDepth {
             let path = self.dir.join(&e.path);
             let fail = |m: String| LakeDepthError(format!("{}: {m}", path.display()));
             let mut decoder = None;
+            let mut rows_per_strip = 1u32;
             let mut row_cache: Option<(u32, Vec<f32>)> = None;
             for i in 0..samples.len() / n {
                 let la = lat(i);
@@ -410,23 +412,38 @@ impl LakeDepth {
                 let Some(&(_, r, _)) = cols.first() else {
                     continue;
                 };
-                if row_cache.as_ref().is_none_or(|(cr, _)| *cr != r) {
+                if row_cache
+                    .as_ref()
+                    .is_none_or(|(cs, _)| *cs != r / rows_per_strip)
+                {
                     if decoder.is_none() {
                         let mut d = open(&path).map_err(LakeDepthError)?;
                         let (w, h) = d.dimensions().map_err(|e| fail(e.to_string()))?;
                         if (w, h) != (e.width, e.height) {
                             return Err(fail("not the size the index gives".into()));
                         }
+                        // A strip holds `RowsPerStrip` rows (the whole image
+                        // when the tag is absent), the last one fewer.
+                        rows_per_strip = d
+                            .find_tag_unsigned::<u32>(Tag::RowsPerStrip)
+                            .map_err(|e| fail(e.to_string()))?
+                            .unwrap_or(h)
+                            .clamp(1, h.max(1));
                         decoder = Some(d);
                     }
                     let d = decoder.as_mut().expect("opened above");
-                    let row = match d.read_chunk(r).map_err(|e| fail(e.to_string()))? {
-                        DecodingResult::F32(v) if v.len() == e.width as usize => v,
-                        _ => return Err(fail(format!("row {r} is not {} floats", e.width))),
+                    let strip = r / rows_per_strip;
+                    let rows = rows_per_strip.min(e.height - strip * rows_per_strip);
+                    let want = rows as usize * e.width as usize;
+                    let data = match d.read_chunk(strip).map_err(|e| fail(e.to_string()))? {
+                        DecodingResult::F32(v) if v.len() == want => v,
+                        _ => return Err(fail(format!("strip {strip} is not {want} floats"))),
                     };
-                    row_cache = Some((r, row));
+                    row_cache = Some((strip, data));
                 }
-                let row = &row_cache.as_ref().expect("read above").1;
+                let w = e.width as usize;
+                let at = (r - (r / rows_per_strip) * rows_per_strip) as usize * w;
+                let row = &row_cache.as_ref().expect("read above").1[at..at + w];
                 for (j, _, c) in cols {
                     if let Some(d) = depth_steps(row[c as usize]) {
                         samples[i * n + j].depth = d;
