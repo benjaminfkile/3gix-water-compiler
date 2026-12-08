@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the modules: each library's cdylib for wasm32-unknown-unknown,
-# copied to target/module/water.wasm (the water module) and
-# target/module/waves.wasm (the waves module), and prints each one's size
+# copied to target/module/water.wasm (the water module),
+# target/module/waves.wasm (the waves module), and target/module/ice.wasm
+# (the ice module), and prints each one's size
 # and SHA-256 (the module hash the hub stores it under, client-compute.md
 # section 2.1).
 set -eu
@@ -13,7 +14,7 @@ mkdir -p target/module
 # index as the single zero byte WebAssembly 1.0 requires; padded, it is a
 # reference-types encoding the core library's module host refuses ("zero
 # byte expected").
-for m in water waves; do
+for m in water waves ice; do
     cargo rustc -q --locked --release -p "$m-module" --lib --crate-type cdylib \
         --target wasm32-unknown-unknown -- -C link-arg=--compress-relocations
     cp "target/wasm32-unknown-unknown/release/${m}_module.wasm" "target/module/$m.wasm"

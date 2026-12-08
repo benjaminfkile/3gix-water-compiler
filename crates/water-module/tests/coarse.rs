@@ -35,12 +35,13 @@ fn map() -> StateMap {
     StateMap::new(rows, cols, s).unwrap()
 }
 
-/// Made-up land ice 4800 m thick with its top at 2000 m.
+/// Made-up floating ice 4800 m thick with its top at 2000 m (the water
+/// module draws the sea under floating ice, not under land ice).
 fn ice_tile() -> FineTile {
     FineTile::filled(
         ICE,
         Stored {
-            class: class::LAND_ICE,
+            class: class::FLOATING_ICE,
             fraction: 255,
             surface: 2_000_000,
             depth: 48_000,
