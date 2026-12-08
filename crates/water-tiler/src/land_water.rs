@@ -42,15 +42,72 @@
 //! (W2a2 brief item 3); levels 4 and up are written whole. A level 0 tile
 //! no raw tile reaches is all ocean and is not computed.
 //!
+//! # Ice (W3a2 brief)
+//!
+//! Both commands take the BedMachine files of the two ice sheets
+//! ([`IceFiles`], `--ice-south` and `--ice-north`: either, both, or
+//! neither; [`crate::ice_sheet`]). A place outside both grids is cut as
+//! without them.
+//!
+//! - Level 0: where [`IceSheet::sample`] gives land ice or floating ice,
+//!   the sample is that class, fraction 255, surface the top above the
+//!   ellipsoid in millimeters, depth the thickness in steps of 0.1 m
+//!   (rounded, at least 1) ([`ice_stored`]). This wins over whatever
+//!   GLO-30 says there (a lake on the ice, the sea under a shelf). Where
+//!   the sheet has no ice, or outside its grid, the sample is GLO-30's,
+//!   lake depth included.
+//! - Coarse level 0 tiles: a tile is coarse when GLO-30 makes it uniform
+//!   (all dry, all ocean, or no raw tile reaches it) and the sheets have
+//!   ice at every level 4 sample center that lies in the tile or within one
+//!   level 4 sample of its edges. That second test runs first, before any
+//!   level 0 work, and stops at the first center without ice, so the inside
+//!   of a sheet costs 62 x 62 sheet samples a tile. A coarse tile is not
+//!   computed or stored. A uniform tile that fails it but has ice at some
+//!   sample is stored.
+//! - Level 4, sample by sample: the mean of level 3 where that level 3
+//!   tile is stored, the uniform value where it is all dry or all ocean,
+//!   and in a coarse place the sheet's sample at the level 4 sample center
+//!   (as at level 0). Those samples are functions of place alone: [`finish`]
+//!   computes them from the sheets, level 4 tile by level 4 tile, before
+//!   levels 1 to 3 under it, and uses them for both.
+//! - Levels 1 to 3: a tile whose four children are coarse is coarse and
+//!   not stored. A stored tile with a coarse child takes that quadrant's
+//!   samples from level 4 by the rule [`water_tiles::fine::sample`] uses in
+//!   a coarse place (sample `(r, c)` of level `k` is level 4's sample
+//!   `(r >> (4 - k), c >> (4 - k))`), so a stored tile and the sampler agree.
+//! - Levels 5 to 10 as without ice.
+//!
+//! A band loads only the sheets whose grids its latitudes (and one level 4
+//! sample around them) can reach ([`ice_sheet::reach`], computed from each
+//! grid's `x` and `y`: the south grid reaches 48.5 S at its corners, the
+//! north one lies between 58.5 N and 84.2 N); [`finish`] loads every sheet
+//! named.
+//!
+//! # Memory
+//!
+//! A sheet in memory is 9 bytes a cell ([`crate::ice_sheet`]): about 1.6 GB
+//! for the south and 1.7 GB for the north. So the peak of a band that
+//! reaches a sheet is that sheet's arrays plus what the band takes without
+//! ice (one block of raw tiles and the tiles in flight), and the peak of
+//! [`finish`] with both sheets is about 3.3 GB plus what it takes without
+//! ice (per thread, one level 4 block: the coarse samples and five tiles of
+//! about 11 MB each). Hashing a file reads it in blocks of 4 MB. These are
+//! computed from the array sizes; on the 15360 row test grid with a
+//! synthetic sheet of 141 x 141 cells, a band peaked at 235 MB resident
+//! (4.6 s on 4 threads) and the finish at 100 MB (0.4 s).
+//!
 //! # Resuming and determinism
 //!
-//! Every tile is a pure function of the raw data and the geoid tiles. A
-//! band writes its level 0 tiles, then `fine-bands/{band}.entries` (its
-//! manifest entries, the state of each of its level 0 tiles, and, when
-//! cut with lake depth, the SHA-256 of the lake depth index), and that file
-//! marks it done. Running a done band again with the same setting rewrites
-//! nothing; with a different one (with depth or without, or another index)
-//! it is an error that says to cut into a fresh directory. A tile file that already
+//! Every tile is a pure function of the raw data, the geoid tiles, and the
+//! ice sheet files. A band writes its level 0 tiles, then
+//! `fine-bands/{band}.entries` (its manifest entries, the state of each of
+//! its level 0 tiles, when cut with lake depth the SHA-256 of the lake
+//! depth index, and the SHA-256 of each ice sheet file named, whether or
+//! not the band loaded it), and that file marks it done. Running a done
+//! band again with the same setting rewrites nothing; with a different one
+//! (with depth or without, another index, other ice sheet files) it is an
+//! error that says to cut into a fresh directory, and [`finish_ice`] with
+//! ice sheet files other than the bands' is an error. A tile file that already
 //! holds the right bytes is not written again. Threads only compute tiles
 //! side by side; results are gathered in a fixed order.
 
@@ -61,17 +118,18 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use gx_core::manifest::Entry;
-use gx_core::sha256::{sha256, to_hex, DIGEST_LEN};
+use gx_core::sha256::{sha256, to_hex, Sha256, DIGEST_LEN};
 use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
 use water_tiles::coarse::{Tile, GEOID};
 use water_tiles::fine::{
-    class, coarsen_samples, coarsen_tile, uniform_sample, FineKey, FineTile, Stored, FINE_LEVELS,
-    FINE_TILE_SAMPLES, FINE_TILE_SIZE,
+    class, coarsen_samples, coarsen_tile, uniform_sample, FineKey, FineTile, Stored, DEPTH_STEP,
+    FINE_LEVELS, FINE_TILE_SAMPLES, FINE_TILE_SIZE,
 };
 use water_tiles::state::{StateMap, TileState, STATE_ID};
 use water_tiles::{Grid, TileKey};
 
+use crate::ice_sheet::{self, IceSample, IceSheet, Sheet};
 use crate::lake_depth::LakeDepth;
 use crate::pyramid::{read_tile, write_atomic, PyramidError, TILES_DIR};
 use crate::source::Region;
@@ -138,6 +196,128 @@ impl From<PyramidError> for LandWaterError {
     fn from(e: PyramidError) -> Self {
         err(e)
     }
+}
+
+/// The BedMachine files a cut is run with (`--ice-south`, `--ice-north`):
+/// either, both, or neither ([`crate::ice_sheet`]).
+#[derive(Clone, Debug, Default)]
+pub struct IceFiles {
+    /// The file of the south sheet ([`Sheet::South`]).
+    pub south: Option<PathBuf>,
+    /// The file of the north sheet ([`Sheet::North`]).
+    pub north: Option<PathBuf>,
+}
+
+/// The SHA-256 of each ice sheet file a cut was run with, `None` for a
+/// sheet it was run without.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct IceHashes {
+    /// The south sheet's file.
+    pub south: Option<[u8; DIGEST_LEN]>,
+    /// The north sheet's file.
+    pub north: Option<[u8; DIGEST_LEN]>,
+}
+
+/// The SHA-256 of the file at `path`, read in blocks.
+fn file_sha256(path: &Path) -> Result<[u8; DIGEST_LEN], LandWaterError> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 22];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| err(format!("{}: {e}", path.display())))?;
+        if n == 0 {
+            return Ok(h.finish());
+        }
+        h.update(&buf[..n]);
+    }
+}
+
+impl IceFiles {
+    /// No ice sheets.
+    pub fn none() -> IceFiles {
+        IceFiles::default()
+    }
+
+    fn each(&self) -> [(Sheet, Option<&PathBuf>); 2] {
+        [
+            (Sheet::South, self.south.as_ref()),
+            (Sheet::North, self.north.as_ref()),
+        ]
+    }
+
+    /// The SHA-256 of each file named.
+    pub fn hashes(&self) -> Result<IceHashes, LandWaterError> {
+        Ok(IceHashes {
+            south: self.south.as_deref().map(file_sha256).transpose()?,
+            north: self.north.as_deref().map(file_sha256).transpose()?,
+        })
+    }
+
+    /// Loads the sheets named whose grids reach latitudes `south` to
+    /// `north` (degrees; [`ice_sheet::reach`], read from the grid's `x` and
+    /// `y` before the rest is loaded), every one named when `within` is
+    /// `None`.
+    pub fn load(&self, within: Option<(f64, f64)>) -> Result<Ice, LandWaterError> {
+        let mut ice = Ice::default();
+        for (sheet, path) in self.each() {
+            let Some(path) = path else { continue };
+            let (lo, hi) = ice_sheet::file_reach(path, sheet).map_err(err)?;
+            if within.is_some_and(|(s, n)| hi < s || lo > n) {
+                continue;
+            }
+            ice.sheets.push(IceSheet::open(path, sheet).map_err(err)?);
+            ice.reach.push((lo, hi));
+        }
+        Ok(ice)
+    }
+}
+
+/// The ice sheets a cut holds in memory.
+#[derive(Clone, Debug, Default)]
+pub struct Ice {
+    sheets: Vec<IceSheet>,
+    /// The latitudes (degrees) each sheet's grid reaches.
+    reach: Vec<(f64, f64)>,
+}
+
+impl Ice {
+    /// The sheets held.
+    pub fn sheets(&self) -> &[IceSheet] {
+        &self.sheets
+    }
+
+    /// The sample of the first sheet whose grid holds latitude `lat` and
+    /// longitude `lon` (radians), `None` outside every grid.
+    pub fn sample(&self, lat: f64, lon: f64) -> Option<IceSample> {
+        self.sheets.iter().find_map(|s| s.sample(lat, lon))
+    }
+
+    /// Whether some sheet's grid may reach latitudes `south` to `north`
+    /// (degrees).
+    fn reaches(&self, south: f64, north: f64) -> bool {
+        self.reach
+            .iter()
+            .any(|&(lo, hi)| hi >= south && lo <= north)
+    }
+}
+
+/// The fine sample an ice sheet sample gives (module documentation, ice),
+/// or `None` where it gives no ice.
+pub fn ice_stored(s: IceSample) -> Option<Stored> {
+    if s.class == class::NONE {
+        return None;
+    }
+    let mm = (s.top * 1000.0).round();
+    let steps = (s.thickness / DEPTH_STEP).round();
+    Some(Stored {
+        class: s.class,
+        fraction: 255,
+        surface: mm.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+        depth: steps.clamp(1.0, f64::from(u16::MAX)) as u16,
+    })
 }
 
 /// The base name of the GLO-30 tile whose south edge is latitude `lat` and
@@ -450,55 +630,140 @@ fn tile_box(grid: &Grid, row: u32, col: u32) -> (f64, f64, f64, f64) {
     )
 }
 
-/// Level 0 tile `(row, col)` of `grid` (module documentation, values).
+/// Level 0 tile `(row, col)` of `grid` (module documentation, values and
+/// ice). `reached`: whether a raw tile reaches it ([`reached`]); `near_ice`:
+/// whether a sheet of `ice` may ([`near_ice`]).
+#[allow(clippy::too_many_arguments)]
 fn level0_tile(
     sources: &Sources,
     geoid: &Geoid,
     depth: Option<&BlockDepth>,
+    ice: &Ice,
     grid: &Grid,
     row: u32,
     col: u32,
+    reached: bool,
+    near_ice: bool,
 ) -> Result<FineTile, LandWaterError> {
     let key = FineKey { level: 0, row, col };
-    if !reached(sources, grid, row, col) {
+    if !reached && !near_ice {
         return Ok(FineTile::filled(key, Stored::OCEAN));
     }
     let (n, pd) = (grid.tile_size(), per_degree(grid));
     let lat = |i: usize| 90.0 - (f64::from(row * n) + i as f64 + 0.5) / pd;
     let lon = |j: usize| -180.0 + (f64::from(col * n) + j as f64 + 0.5) / pd;
     let mut samples = Vec::with_capacity(FINE_TILE_SAMPLES);
-    for i in 0..n as usize {
-        let la = lat(i);
-        for j in 0..n as usize {
-            let lo = lon(j);
-            samples.push(level0_sample(sources.nearest(la, lo), geoid, la, lo));
+    if reached {
+        for i in 0..n as usize {
+            let la = lat(i);
+            for j in 0..n as usize {
+                let lo = lon(j);
+                samples.push(level0_sample(sources.nearest(la, lo), geoid, la, lo));
+            }
         }
+        if let Some(b) = depth {
+            let (s, no, w, e) = tile_box(grid, row, col);
+            let lakes = b.depth.candidates(Some(&b.lakes), s, no, w, e);
+            b.depth
+                .fill(&mut samples, n as usize, lat, lon, &lakes)
+                .map_err(err)?;
+        }
+    } else {
+        samples.resize(FINE_TILE_SAMPLES, Stored::OCEAN);
     }
-    if let Some(b) = depth {
-        let (s, no, w, e) = tile_box(grid, row, col);
-        let lakes = b.depth.candidates(Some(&b.lakes), s, no, w, e);
-        b.depth
-            .fill(&mut samples, n as usize, lat, lon, &lakes)
-            .map_err(err)?;
+    if near_ice {
+        // Ice wins over whatever GLO-30 says there.
+        for i in 0..n as usize {
+            let la = lat(i).to_radians();
+            for j in 0..n as usize {
+                if let Some(s) = ice.sample(la, lon(j).to_radians()).and_then(ice_stored) {
+                    samples[i * n as usize + j] = s;
+                }
+            }
+        }
     }
     Ok(FineTile::from_samples(key, &samples))
 }
 
+/// Whether a sheet of `ice` may reach level 0 tile `(row, col)` of `grid`
+/// or the ring of level [`FINE_LEVELS`] samples around it.
+fn near_ice(ice: &Ice, grid: &Grid, row: u32, col: u32) -> bool {
+    let (s, n, _, _) = tile_box(grid, row, col);
+    let ring = f64::from(1u32 << FINE_LEVELS) / per_degree(grid);
+    ice.reaches(s - ring, n + ring)
+}
+
+/// Whether `ice` has ice at every level [`FINE_LEVELS`] sample center that
+/// lies in level 0 tile `(row, col)` of `grid` or within one level
+/// [`FINE_LEVELS`] sample of its edges (module documentation, ice; test
+/// (b) of W3a2 brief item 2). Stops at the first center without ice.
+fn ice_covers(ice: &Ice, grid: &Grid, row: u32, col: u32) -> bool {
+    let m = i64::from(grid.tile_size() >> FINE_LEVELS);
+    let (r0, c0) = (i64::from(row) * m, i64::from(col) * m);
+    (r0 - 1..=r0 + m).all(|r| {
+        (c0 - 1..=c0 + m).all(|c| {
+            let (rr, cc) = (
+                grid.lattice_row(FINE_LEVELS, r),
+                grid.lattice_col(FINE_LEVELS, c),
+            );
+            let (lat, lon) = grid.center(FINE_LEVELS, rr, cc);
+            ice.sample(lat, lon).is_some_and(|s| s.class != class::NONE)
+        })
+    })
+}
+
+/// Whether GLO-30 alone makes level 0 tile `(row, col)` of `grid` all dry
+/// or all ocean (a raw tile reaches it): no lake or river sample, and not
+/// both dry and ocean samples. Stops at the first sample that decides.
+fn glo30_uniform(sources: &Sources, grid: &Grid, row: u32, col: u32) -> bool {
+    let (n, pd) = (grid.tile_size(), per_degree(grid));
+    let mut seen: Option<bool> = None;
+    for i in 0..n {
+        let la = 90.0 - (f64::from(row * n + i) + 0.5) / pd;
+        for j in 0..n {
+            let lo = -180.0 + (f64::from(col * n + j) + 0.5) / pd;
+            let ocean = match sources.nearest(la, lo) {
+                None | Some((_, 1)) => true,
+                Some((_, 2 | 3)) => return false,
+                Some(_) => false,
+            };
+            if *seen.get_or_insert(ocean) != ocean {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The state of level 0 tile `(row, col)` of `grid`, writing the tile when
-/// it is stored (W2a2 brief item 3).
+/// it is stored (W2a2 brief item 3, W3a2 brief item 2): coarse when GLO-30
+/// makes it uniform and `ice` covers it and the ring around it
+/// ([`ice_covers`], tested first, before any level 0 work).
+#[allow(clippy::too_many_arguments)]
 fn cut_level0(
     sources: &Sources,
     geoid: &Geoid,
     depth: Option<&BlockDepth>,
+    ice: &Ice,
     grid: &Grid,
     out: &Path,
     row: u32,
     col: u32,
 ) -> Result<(TileState, Option<Entry>), LandWaterError> {
-    if !reached(sources, grid, row, col) {
+    let reached = reached(sources, grid, row, col);
+    let near_ice = near_ice(ice, grid, row, col);
+    if near_ice
+        && ice_covers(ice, grid, row, col)
+        && (!reached || glo30_uniform(sources, grid, row, col))
+    {
+        return Ok((TileState::Coarse, None));
+    }
+    if !reached && !near_ice {
         return Ok((TileState::Ocean, None));
     }
-    let t = level0_tile(sources, geoid, depth, grid, row, col)?;
+    let t = level0_tile(
+        sources, geoid, depth, ice, grid, row, col, reached, near_ice,
+    )?;
     match t.state() {
         TileState::Stored => Ok((TileState::Stored, Some(write_fine(out, &t)?))),
         s => Ok((s, None)),
@@ -541,6 +806,8 @@ pub struct Written {
     /// The SHA-256 of the lake depth index the band was cut with, `None`
     /// when it was cut without lake depth.
     pub depth: Option<[u8; DIGEST_LEN]>,
+    /// The SHA-256 of the ice sheet files the band was cut with.
+    pub ice: IceHashes,
 }
 
 impl Written {
@@ -556,6 +823,12 @@ impl Written {
         let mut s = String::new();
         if let Some(h) = &self.depth {
             s.push_str(&format!("depth {}\n", to_hex(h)));
+        }
+        if let Some(h) = &self.ice.south {
+            s.push_str(&format!("ice-south {}\n", to_hex(h)));
+        }
+        if let Some(h) = &self.ice.north {
+            s.push_str(&format!("ice-north {}\n", to_hex(h)));
         }
         for &((r, c), st) in &self.states {
             s.push_str(&format!("state {r} {c} {}\n", st.code()));
@@ -588,6 +861,12 @@ impl Written {
                 }
                 "depth" => {
                     w.depth = Some(parse_hex(f.get(1).copied(), line)?);
+                }
+                "ice-south" => {
+                    w.ice.south = Some(parse_hex(f.get(1).copied(), line)?);
+                }
+                "ice-north" => {
+                    w.ice.north = Some(parse_hex(f.get(1).copied(), line)?);
                 }
                 "tile" => {
                     let sha = parse_hex(f.get(2).copied(), line)?;
@@ -648,22 +927,46 @@ pub fn band_done_with(
     band: u32,
     depth: Option<[u8; DIGEST_LEN]>,
 ) -> Result<bool, LandWaterError> {
+    band_done_setting(out, band, depth, &IceHashes::default())
+}
+
+/// The ice sheet setting `ice` in words.
+fn ice_name(ice: &IceHashes) -> String {
+    let one = |what: &str, h: Option<[u8; DIGEST_LEN]>| match h {
+        Some(h) => format!("{what} ice sheet file {}", to_hex(&h)),
+        None => format!("no {what} ice sheet"),
+    };
+    format!("{}, {}", one("south", ice.south), one("north", ice.north))
+}
+
+/// [`band_done_with`] for a band cut with lake depth `depth` and the ice
+/// sheet files of `ice`: an error when band `band` was done with any other
+/// setting.
+pub fn band_done_setting(
+    out: &Path,
+    band: u32,
+    depth: Option<[u8; DIGEST_LEN]>,
+    ice: &IceHashes,
+) -> Result<bool, LandWaterError> {
     let path = band_file(out, band);
     if !path.exists() {
         return Ok(false);
     }
     let text = fs::read_to_string(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
-    let done = Written::decode(&text)?.depth;
-    if done != depth {
-        let name = |d: Option<[u8; DIGEST_LEN]>| match d {
+    let done = Written::decode(&text)?;
+    let name = |d: Option<[u8; DIGEST_LEN]>, i: &IceHashes| {
+        let d = match d {
             Some(h) => format!("with the lake depth index {}", to_hex(&h)),
             None => "without lake depth".to_string(),
         };
+        format!("{d}, {}", ice_name(i))
+    };
+    if done.depth != depth || done.ice != *ice {
         return Err(err(format!(
             "band {band} in {} was cut {}, this run is {}: cut into a fresh directory",
             out.display(),
-            name(done),
-            name(depth)
+            name(done.depth, &done.ice),
+            name(depth, ice)
         )));
     }
     Ok(true)
@@ -689,15 +992,49 @@ pub fn cut_band(
     depth: Option<&LakeDepth>,
     threads: usize,
 ) -> Result<Written, LandWaterError> {
+    cut_band_ice(
+        grid,
+        band,
+        raw,
+        geoid_dir,
+        out,
+        region,
+        depth,
+        &IceFiles::none(),
+        threads,
+    )
+}
+
+/// [`cut_band`] with the ice sheets of `ice` (module documentation, ice):
+/// loads only the sheets whose grids the band's latitudes can reach, and
+/// records the SHA-256 of every file named. A band already done with
+/// another lake depth or ice setting is an error ([`band_done_setting`]).
+#[allow(clippy::too_many_arguments)]
+pub fn cut_band_ice(
+    grid: &Grid,
+    band: u32,
+    raw: &Path,
+    geoid_dir: &Path,
+    out: &Path,
+    region: Option<&Region>,
+    depth: Option<&LakeDepth>,
+    ice_files: &IceFiles,
+    threads: usize,
+) -> Result<Written, LandWaterError> {
     let nb = bands(grid);
     if band >= nb {
         return Err(err(format!("band {band}: there are {nb}")));
     }
     let depth_hash = depth.map(LakeDepth::sha256);
-    band_done_with(out, band, depth_hash)?;
+    let ice_hashes = ice_files.hashes()?;
+    band_done_setting(out, band, depth_hash, &ice_hashes)?;
     let lats = band_latitudes(grid, band);
     let deg = band_degrees(grid);
     let north = f64::from(lats[0] + 1);
+    // The band and one level 4 sample around it (the ring of the coarse
+    // test).
+    let ring = f64::from(1u32 << FINE_LEVELS) / per_degree(grid);
+    let ice = ice_files.load(Some((north - f64::from(deg) - ring, north + ring)))?;
     // A band without raw tiles is all ocean and reads no geoid.
     let any_raw = lats.iter().any(|&lat| {
         (-180..180).any(|lon| {
@@ -713,6 +1050,7 @@ pub fn cut_band(
     let mut sources = Sources::default();
     let mut written = Written {
         depth: depth_hash,
+        ice: ice_hashes,
         ..Written::default()
     };
     let per = 1u32 << FINE_LEVELS;
@@ -745,7 +1083,16 @@ pub fn cut_band(
             ),
         });
         let cut = parallel(&keys, threads, |&(row, col)| {
-            cut_level0(&sources, &geoid, block_depth.as_ref(), grid, out, row, col)
+            cut_level0(
+                &sources,
+                &geoid,
+                block_depth.as_ref(),
+                &ice,
+                grid,
+                out,
+                row,
+                col,
+            )
         });
         for (&k, c) in keys.iter().zip(cut) {
             let (state, entry) = c?;
@@ -763,23 +1110,36 @@ pub fn cut_band(
     Ok(written)
 }
 
-/// Runs `f` over `items` on `threads` threads, results in item order.
+/// Runs `f` over `items` on `threads` threads, results in item order. Each
+/// thread takes the next item not yet taken, so a run of slow items (the
+/// inside of an ice sheet) is shared out.
 fn parallel<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let threads = threads.clamp(1, items.len().max(1));
-    let per = items.len().div_ceil(threads);
-    std::thread::scope(|s| {
-        let handles: Vec<_> = items
-            .chunks(per.max(1))
-            .map(|chunk| {
-                let f = &f;
-                s.spawn(move || chunk.iter().map(f).collect::<Vec<R>>())
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let (f, next) = (&f, &next);
+                s.spawn(move || {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= items.len() {
+                            return mine;
+                        }
+                        mine.push((i, f(&items[i])));
+                    }
+                })
             })
             .collect();
         handles
             .into_iter()
             .flat_map(|h| h.join().expect("a worker thread does not panic"))
             .collect()
-    })
+    });
+    done.sort_by_key(|&(i, _)| i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 /// What [`finish`] produced for the fine tiles.
@@ -804,8 +1164,85 @@ fn load_fine(out: &Path, map: &StateMap, key: FineKey) -> Result<FineTile, LandW
     }
 }
 
-/// Builds and writes tile `key` of levels 1 to 4 from its four children.
-fn build_from_children(out: &Path, map: &StateMap, key: FineKey) -> Result<Entry, LandWaterError> {
+/// The level [`FINE_LEVELS`] samples of the coarse places under one level
+/// [`FINE_LEVELS`] tile, by sample index in that tile (`Stored::default()`
+/// elsewhere, never read), or empty when it has no coarse place.
+struct CoarseSamples {
+    /// The level [`FINE_LEVELS`] tile.
+    row: u32,
+    col: u32,
+    samples: Vec<Stored>,
+}
+
+/// The level [`FINE_LEVELS`] sample `(r, c)` (lattice) of `grid` in a
+/// coarse place: the ice sheet's sample at its center (module
+/// documentation, ice).
+fn coarse_sample(ice: &Ice, grid: &Grid, r: u32, c: u32) -> Result<Stored, LandWaterError> {
+    let (lat, lon) = grid.center(FINE_LEVELS, r, c);
+    ice.sample(lat, lon).and_then(ice_stored).ok_or_else(|| {
+        err(format!(
+            "level {FINE_LEVELS} sample {r} {c} is in a coarse place but no ice sheet given has ice there: finish with the ice sheet files the bands were cut with"
+        ))
+    })
+}
+
+impl CoarseSamples {
+    /// Computes them from `ice` for level [`FINE_LEVELS`] tile `(row, col)`
+    /// (W3a2 brief item 3: functions of place alone).
+    fn new(
+        map: &StateMap,
+        ice: &Ice,
+        grid: &Grid,
+        row: u32,
+        col: u32,
+    ) -> Result<CoarseSamples, LandWaterError> {
+        let n = grid.tile_size();
+        let per = 1u32 << FINE_LEVELS;
+        let m = n / per;
+        let mut samples = Vec::new();
+        for i in 0..per {
+            for j in 0..per {
+                let k = FineKey {
+                    level: 0,
+                    row: row * per + i,
+                    col: col * per + j,
+                };
+                if map.state_of(k) != TileState::Coarse {
+                    continue;
+                }
+                if samples.is_empty() {
+                    samples = vec![Stored::default(); FINE_TILE_SAMPLES];
+                }
+                for a in i * m..(i + 1) * m {
+                    for b in j * m..(j + 1) * m {
+                        samples[(a * n + b) as usize] =
+                            coarse_sample(ice, grid, row * n + a, col * n + b)?;
+                    }
+                }
+            }
+        }
+        Ok(CoarseSamples { row, col, samples })
+    }
+
+    /// The level [`FINE_LEVELS`] sample under sample `(r, c)` (lattice) of
+    /// `level`: the rule [`water_tiles::fine::sample`] uses in a coarse
+    /// place.
+    fn at(&self, level: u8, r: u32, c: u32) -> Stored {
+        let n = FINE_TILE_SIZE;
+        let d = FINE_LEVELS - level;
+        let (a, b) = ((r >> d) - self.row * n, (c >> d) - self.col * n);
+        self.samples[(a * n + b) as usize]
+    }
+}
+
+/// Builds and writes tile `key` of levels 1 to 4 from its four children; a
+/// coarse child's quadrant comes from `coarse` (W3a2 brief item 3).
+fn build_from_children(
+    out: &Path,
+    map: &StateMap,
+    key: FineKey,
+    coarse: &CoarseSamples,
+) -> Result<Entry, LandWaterError> {
     let kids: Vec<FineKey> = (0..4)
         .map(|k| FineKey {
             level: key.level - 1,
@@ -817,15 +1254,81 @@ fn build_from_children(out: &Path, map: &StateMap, key: FineKey) -> Result<Entry
     let tile = match uniform_sample(TileState::parent(&states)) {
         // Four uniform children that agree: the coarser tile is uniform.
         Some(s) => FineTile::filled(key, coarsen_samples([s; 4])),
-        None => {
+        None if !states.contains(&TileState::Coarse) => {
             let c = kids
                 .iter()
                 .map(|&k| load_fine(out, map, k))
                 .collect::<Result<Vec<_>, _>>()?;
             coarsen_tile(key, [&c[0], &c[1], &c[2], &c[3]])
         }
+        None => {
+            let c = kids
+                .iter()
+                .zip(&states)
+                .map(|(&k, &s)| match s {
+                    TileState::Coarse => Ok(None),
+                    _ => load_fine(out, map, k).map(Some),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let n = FINE_TILE_SIZE as usize;
+            let half = n / 2;
+            let mut v = Vec::with_capacity(FINE_TILE_SAMPLES);
+            for i in 0..n {
+                for j in 0..n {
+                    let s = match &c[(i / half) * 2 + j / half] {
+                        Some(child) => {
+                            let (ci, cj) = (2 * (i % half), 2 * (j % half));
+                            coarsen_samples([
+                                child.get(ci * n + cj),
+                                child.get(ci * n + cj + 1),
+                                child.get((ci + 1) * n + cj),
+                                child.get((ci + 1) * n + cj + 1),
+                            ])
+                        }
+                        None => coarse.at(
+                            key.level,
+                            key.row * n as u32 + i as u32,
+                            key.col * n as u32 + j as u32,
+                        ),
+                    };
+                    v.push(s);
+                }
+            }
+            FineTile::from_samples(key, &v)
+        }
     };
     write_fine(out, &tile)
+}
+
+/// Builds levels 1 to [`FINE_LEVELS`] under level [`FINE_LEVELS`] tile
+/// `(row, col)`: the stored tiles of levels 1 to 3, finest first, then the
+/// tile itself. Returns their entries.
+fn build_block(
+    out: &Path,
+    map: &StateMap,
+    ice: &Ice,
+    grid: &Grid,
+    row: u32,
+    col: u32,
+) -> Result<Vec<Entry>, LandWaterError> {
+    let coarse = CoarseSamples::new(map, ice, grid, row, col)?;
+    let mut entries = Vec::new();
+    for level in 1..=FINE_LEVELS {
+        let span = 1u32 << (FINE_LEVELS - level);
+        for i in 0..span {
+            for j in 0..span {
+                let key = FineKey {
+                    level,
+                    row: row * span + i,
+                    col: col * span + j,
+                };
+                if map.state_of(key) == TileState::Stored {
+                    entries.push(build_from_children(out, map, key, &coarse)?);
+                }
+            }
+        }
+    }
+    Ok(entries)
 }
 
 /// Once every band of `grid` is done: builds levels 1 to 3 for the stored
@@ -836,6 +1339,20 @@ fn build_from_children(out: &Path, map: &StateMap, key: FineKey) -> Result<Entry
 /// then writes the directory's manifest and summary over these and any
 /// coarse kinds.
 pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandWaterError> {
+    finish_ice(out, grid, &IceFiles::none(), threads)
+}
+
+/// [`finish`] with the ice sheet files of `ice_files`, which must be the
+/// ones every band was cut with (an error otherwise): it loads every sheet
+/// named and takes the level [`FINE_LEVELS`] samples of coarse places from
+/// them (module documentation, ice).
+pub fn finish_ice(
+    out: &Path,
+    grid: &Grid,
+    ice_files: &IceFiles,
+    threads: usize,
+) -> Result<Finished, LandWaterError> {
+    let ice_hashes = ice_files.hashes()?;
     let (rows0, cols0) = (grid.tile_rows(0), grid.tile_cols(0));
     let mut level0: Vec<Option<TileState>> = vec![None; rows0 as usize * cols0 as usize];
     let mut all: Vec<Entry> = Vec::new();
@@ -843,6 +1360,13 @@ pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandW
         let text = fs::read_to_string(band_file(out, band))
             .map_err(|e| err(format!("band {band} is not done: {e}")))?;
         let w = Written::decode(&text)?;
+        if w.ice != ice_hashes {
+            return Err(err(format!(
+                "band {band} was cut with {}, this finish is with {}: finish with the bands' ice setting",
+                ice_name(&w.ice),
+                ice_name(&ice_hashes)
+            )));
+        }
         all.extend(w.entries);
         for ((r, c), s) in w.states {
             if r >= rows0 || c >= cols0 {
@@ -863,23 +1387,17 @@ pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandW
         .collect::<Result<Vec<_>, _>>()?;
     let map = StateMap::new(rows0, cols0, level0)
         .ok_or_else(|| err("the bands do not give a fine grid's level 0"))?;
-    // Building levels 1 to 3 over coarse tiles is the ice sheet cut's
-    // business (W3a2): until then a coarse level 0 tile is an error.
-    if map.level0().contains(&TileState::Coarse) {
-        return Err(err(
-            "a band gave a coarse level 0 tile: building levels 1 to 3 over coarse tiles is not built yet",
-        ));
-    }
+    let ice = ice_files.load(None)?;
 
-    // Levels 1 to 4: tile by tile from four whole children.
-    for level in 1..=FINE_LEVELS {
-        let keys: Vec<FineKey> = (0..grid.tile_rows(level))
-            .flat_map(|row| (0..grid.tile_cols(level)).map(move |col| FineKey { level, row, col }))
-            .filter(|&k| map.state_of(k) == TileState::Stored)
-            .collect();
-        for e in parallel(&keys, threads, |&k| build_from_children(out, &map, k)) {
-            all.push(e?);
-        }
+    // Levels 1 to 4: level 4 tile by level 4 tile, each from the bottom up,
+    // tile by tile from four children.
+    let blocks: Vec<(u32, u32)> = (0..grid.tile_rows(FINE_LEVELS))
+        .flat_map(|row| (0..grid.tile_cols(FINE_LEVELS)).map(move |col| (row, col)))
+        .collect();
+    for e in parallel(&blocks, threads, |&(row, col)| {
+        build_block(out, &map, &ice, grid, row, col)
+    }) {
+        all.extend(e?);
     }
 
     let n = grid.tile_size();

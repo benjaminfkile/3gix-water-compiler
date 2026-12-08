@@ -353,6 +353,77 @@ impl IceSheet {
     }
 }
 
+/// The distance from the pole in meters on the grid of `sheet` at
+/// `phi` degrees from the equator toward the sheet's pole.
+fn rho_at(sheet: Sheet, phi: f64) -> f64 {
+    let lat = match sheet {
+        Sheet::North => phi * DEG,
+        Sheet::South => -phi * DEG,
+    };
+    let (x, y) = project(sheet, lat, 0.0);
+    (x * x + y * y).sqrt()
+}
+
+/// The latitude in degrees from the equator toward the pole of `sheet`
+/// whose distance from the pole on its grid is `rho` meters, by bisection
+/// (60 halvings of 90 degrees).
+fn latitude_at(sheet: Sheet, rho: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0f64, 90.0f64);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if rho_at(sheet, mid) > rho {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The latitudes in degrees, `(south, north)`, between which the cells of
+/// a grid of `sheet` lie: `rows` by `cols` cells of `step` meters whose
+/// first center is at `(x0, y0)` (`x` ascending, `y` descending), each cell
+/// reaching half a step past its center. The farthest place from the pole
+/// is a corner of the grid, the nearest the place of the grid nearest the
+/// pole (the pole itself when the grid holds it).
+pub fn reach(sheet: Sheet, x0: f64, y0: f64, step: f64, rows: usize, cols: usize) -> (f64, f64) {
+    let (xa, xb) = (x0 - 0.5 * step, x0 + (cols as f64 - 0.5) * step);
+    let (ya, yb) = (y0 - (rows as f64 - 0.5) * step, y0 + 0.5 * step);
+    let far = [xa * xa, xb * xb].iter().fold(0.0f64, |m, &v| m.max(v))
+        + [ya * ya, yb * yb].iter().fold(0.0f64, |m, &v| m.max(v));
+    let near_x = 0.0f64.clamp(xa, xb);
+    let near_y = 0.0f64.clamp(ya, yb);
+    let (low, high) = (
+        latitude_at(sheet, far.sqrt()),
+        latitude_at(sheet, (near_x * near_x + near_y * near_y).sqrt()),
+    );
+    match sheet {
+        Sheet::North => (low, high),
+        Sheet::South => (-high, -low),
+    }
+}
+
+/// The latitudes in degrees, `(south, north)`, the grid of the BedMachine
+/// file at `path` read as `sheet` reaches ([`reach`]), from its `x` and `y`
+/// alone.
+pub fn file_reach(path: &Path, sheet: Sheet) -> Result<(f64, f64), SourceError> {
+    let file =
+        hdf5::File::open(path).map_err(|e| SourceError(format!("{}: {e}", path.display())))?;
+    let (cols, x0, step) = axis(&file, "x", true)?;
+    let (rows, y0, _) = axis(&file, "y", false)?;
+    Ok(reach(sheet, x0, y0, step, rows, cols))
+}
+
+impl IceSheet {
+    /// The latitudes in degrees, `(south, north)`, its grid reaches
+    /// ([`reach`]).
+    pub fn reach(&self) -> (f64, f64) {
+        reach(
+            self.sheet, self.x0, self.y0, self.step, self.rows, self.cols,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +433,23 @@ mod tests {
         for r in [0.84, 0.9, 0.95, 0.999, 1.0] {
             assert!((ln_near_one(r) - f64::ln(r)).abs() < 1e-15, "{r}");
         }
+    }
+
+    #[test]
+    fn reach_of_the_real_grids() {
+        let (s0, s1) = reach(
+            Sheet::South,
+            -3_333_000.0,
+            3_333_000.0,
+            500.0,
+            13_333,
+            13_333,
+        );
+        assert!((s0 + 90.0).abs() < 1e-9, "{s0}");
+        // The corners, 4714 km from the pole.
+        assert!((s1 + 48.46).abs() < 0.01, "{s1}");
+        let (n0, n1) = reach(Sheet::North, -652_925.0, -632_675.0, 150.0, 18_346, 10_218);
+        assert!((n0 - 58.504).abs() < 0.01, "{n0}");
+        assert!((n1 - 84.165).abs() < 0.01, "{n1}");
     }
 }

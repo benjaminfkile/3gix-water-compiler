@@ -26,3 +26,8 @@ water-tiles = { path = "../water-tiles" }
 # The tiler builds a small-grid synthetic directory for the test that reads
 # one (tests/synth_dir.rs).
 water-tiler = { path = "../water-tiler" }
+# The ice world shared with the tiler's tests (tests/ice_cut.rs) writes a
+# BedMachine layout file and raw GLO-30 tiles, as the tiler pins them.
+hdf5 = { package = "hdf5-metno", version = "=0.9.4", features = ["static", "zlib"] }
+ndarray = "0.16"
+tiff = "0.11.3"

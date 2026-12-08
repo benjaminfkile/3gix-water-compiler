@@ -563,8 +563,9 @@ fn synth_builds_a_whole_small_fine_pyramid() {
 }
 
 #[test]
-fn finish_over_a_coarse_tile_is_not_built_yet() {
-    // Levels 1 to 3 over coarse tiles are the ice sheet cut's (W3a2).
+fn finish_over_a_coarse_tile_without_ice_is_an_error() {
+    // A coarse place takes its level 4 samples from the ice sheets: with
+    // none given, there is nothing to take them from.
     let g = grid();
     let out = tmp("finish-coarse");
     for band in 0..water_tiler::land_water::bands(&g) {
@@ -582,5 +583,5 @@ fn finish_over_a_coarse_tile_is_not_built_yet() {
         water_tiler::land_water::write_band(&out, band, &w).unwrap();
     }
     let e = water_tiler::land_water::finish(&out, &g, 1).unwrap_err();
-    assert!(e.0.contains("not built yet"), "{e}");
+    assert!(e.0.contains("coarse place"), "{e}");
 }
