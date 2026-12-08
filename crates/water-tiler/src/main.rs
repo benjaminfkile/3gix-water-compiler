@@ -10,10 +10,10 @@
 //! water-tiler tides DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]]
-//! water-tiler land-water-done BAND OUT [--lake-depth INDEX]
+//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
+//! water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
 //! water-tiler lake-depth-index DIR OUT
-//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
+//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
 //! water-tiler ice-sample FILE (south|north) LAT LON
 //! ```
 //!
@@ -31,7 +31,13 @@
 //! index or under `--lake-depth-dir`; a band done with the other setting
 //! is an error. `land-water-done` exits 0 when a band is done, 1 otherwise,
 //! and exits 2 when it was done with a lake depth setting other than the
-//! one given. `lake-depth-index` writes the index of the GLOBathy rasters
+//! one given. `--ice-south FILE` and `--ice-north FILE` name the
+//! BedMachine files of the two ice sheets ([`water_tiler::ice_sheet`]),
+//! either, both, or neither: a band cuts them into its level 0 tiles and
+//! marks the inside of a sheet coarse, `land-water-finish` takes the level
+//! 4 samples of coarse places from them, and all three commands must be
+//! given the same files as the bands were cut with (an error, exit 2 for
+//! `land-water-done`, otherwise). `lake-depth-index` writes the index of the GLOBathy rasters
 //! under `DIR` to `OUT`, or lists every file whose header is not the
 //! layout and writes nothing.
 //! `land-water-finish` builds the fine levels 1 to 10 and the state map
@@ -66,6 +72,7 @@ use std::time::Instant;
 
 use gx_core::sha256::to_hex;
 use water_tiler::lake_depth::{self, LakeDepth};
+use water_tiler::land_water::IceFiles;
 use water_tiler::pyramid::{finish, Options, Report};
 use water_tiler::source::{cut, Region, SourceGrid};
 use water_tiler::synth::{synth, synth_fine};
@@ -84,10 +91,10 @@ const USAGE: &str = "usage:
   water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]]
-  water-tiler land-water-done BAND OUT [--lake-depth INDEX]
+  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
+  water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
   water-tiler lake-depth-index DIR OUT
-  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
+  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
   water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG";
 
 fn main() -> ExitCode {
@@ -139,15 +146,17 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("ice-sample") => ice_sample(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
         Some("land-water-done") => {
-            let (positional, depth) = take_depth(&args[1..])?;
+            let (args, ice) = take_ice(&args[1..])?;
+            let (positional, depth) = take_depth(&args)?;
             let [band, out] = &positional[..] else {
                 return Err(USAGE.into());
             };
             let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
             let hash = depth.as_ref().map(LakeDepth::sha256);
+            let ice = ice.hashes().map_err(|e| e.to_string())?;
             // Exit 1 is reserved for not done: a band done with the other
             // setting exits 2.
-            match land_water::band_done_with(&PathBuf::from(out), band, hash) {
+            match land_water::band_done_setting(&PathBuf::from(out), band, hash, &ice) {
                 Ok(true) => Ok(()),
                 Ok(false) => std::process::exit(1),
                 Err(e) => {
@@ -183,11 +192,12 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("land-water-finish") => {
             // The same grid options as synth: --fine-grid for the fine
             // pyramid, --grid for the coarse pyramids finished with it.
-            let (rest, fine_grid, _) = parse_fine(&args[1..], "--fine-grid")?;
+            let (args, ice) = take_ice(&args[1..])?;
+            let (rest, fine_grid, _) = parse_fine(&args, "--fine-grid")?;
             let (dir, grid, opts) = parse(&rest)?;
             let start = Instant::now();
-            let f =
-                land_water::finish(&dir, &fine_grid, opts.threads).map_err(|e| e.to_string())?;
+            let f = land_water::finish_ice(&dir, &fine_grid, &ice, opts.threads)
+                .map_err(|e| e.to_string())?;
             print_fine("land-water-finish", &f, start);
             let r = finish(&dir, grid, opts).map_err(|e| e.to_string())?;
             print_report("land-water-finish", &r, start);
@@ -218,9 +228,26 @@ fn take_depth(args: &[String]) -> Result<(Vec<String>, Option<LakeDepth>), Strin
     Ok((rest, depth))
 }
 
+/// Takes `--ice-south FILE` and `--ice-north FILE` out of `args`; returns
+/// the other arguments and the files named.
+fn take_ice(args: &[String]) -> Result<(Vec<String>, IceFiles), String> {
+    let mut rest = Vec::new();
+    let mut ice = IceFiles::none();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--ice-south" => ice.south = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
+            "--ice-north" => ice.north = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
+            _ => rest.push(a.clone()),
+        }
+    }
+    Ok((rest, ice))
+}
+
 /// Cuts one band of fine tiles.
 fn land_water_band(args: &[String]) -> Result<(), String> {
-    let (args, depth) = take_depth(args)?;
+    let (args, ice) = take_ice(args)?;
+    let (args, depth) = take_depth(&args)?;
     let mut rest = Vec::new();
     let mut region = None;
     let mut it = args.iter();
@@ -239,7 +266,7 @@ fn land_water_band(args: &[String]) -> Result<(), String> {
     let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
     let (raw, geoid, out) = (PathBuf::from(raw), PathBuf::from(geoid), PathBuf::from(out));
     let start = Instant::now();
-    let w = land_water::cut_band(
+    let w = land_water::cut_band_ice(
         &grid,
         band,
         &raw,
@@ -247,13 +274,18 @@ fn land_water_band(args: &[String]) -> Result<(), String> {
         &out,
         region.as_ref(),
         depth.as_ref(),
+        &ice,
         opts.threads,
     )
     .map_err(|e| e.to_string())?;
     let bytes: u64 = w.entries.iter().map(|e| e.length).sum();
     println!(
-        "land-water-band {band}: {} level 0 tiles cut, {} tiles written, {bytes} bytes, {:.2} s",
+        "land-water-band {band}: {} level 0 tiles cut ({} coarse), {} tiles written, {bytes} bytes, {:.2} s",
         w.states.len(),
+        w.states
+            .iter()
+            .filter(|(_, s)| *s == water_tiles::state::TileState::Coarse)
+            .count(),
         w.entries.len(),
         start.elapsed().as_secs_f64()
     );

@@ -124,19 +124,21 @@ Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest 
 ### Cutting the fine tiles
 
 ```text
-water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]]
-water-tiler land-water-done BAND OUT [--lake-depth INDEX]
-water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
+water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
+water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
+water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
 water-tiler lake-depth-index DIR OUT
-sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw] [--lake-depth INDEX]
+sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
 ```
 
 - `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. A level 0 tile is written only when it is neither all dry nor all ocean; a place with no raw tile is all ocean and writes nothing, so a band without raw tiles writes no tile. The band writes `fine-bands/{band}.entries` last (its tiles' manifest entries and the state of each of its level 0 tiles), which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
 - With `--lake-depth INDEX` the band takes lake and river depth from GLOBathy (below); the entries file records the index's SHA-256, and a done band cut again with the other setting (with depth or without, or another index) is an error that says to cut into a fresh directory. Ocean and dry samples never get a depth.
 - `land-water-done` exits 0 when a band is done and 1 otherwise; with `--lake-depth INDEX`, or without it, it exits 2 when the band was done with the other setting.
-- `land-water-finish` refuses a band that gave a coarse level 0 tile (building levels 1 to 3 over coarse tiles is not built yet). It builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present, not the state map. `finish` and `upload` include the fine tiles whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
+- With `--ice-south FILE` and `--ice-north FILE` (BedMachine Antarctica and Greenland, either, both, or neither) the band cuts the ice sheets in (below, the ice sheets); the entries file records each file's SHA-256, and a done band cut again with another ice setting is the same error as for lake depth. `land-water-done` takes the same options and exits 2 on another ice setting.
+- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state, and a coarse child's quadrant from level 4), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present, not the state map. `finish` and `upload` include the fine tiles whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
 - `--grid ROWSxCOLS` on the fine commands names a smaller fine grid of the same layout (tiles of 960 samples, `rows / 180` samples per degree, a whole number of level 4 tile rows whose count divides 180), for tests; for example `46080x92160`, three bands of 60 degrees.
-- `scripts/land-water.sh` passes `--lake-depth INDEX` to the band cut and to the done check when given. It downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
+- `land-water-finish` takes the `--ice-*` options too and must be given the files the bands were cut with (an error otherwise); it loads both sheets named.
+- `scripts/land-water.sh` passes `--lake-depth INDEX` to the band cut and to the done check when given, and `--ice-south FILE` and `--ice-north FILE` to the band cut, the done check, and the finish (paths without spaces). It downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
 - `synth` also builds the synthetic fine world (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river) as a whole fine pyramid: its stored level 0 tiles, each band's states, then the fine finish with its state map. `--fine-grid ROWSxCOLS` names a smaller fine grid of the same layout.
 
 Output layout: `<dir>/tiles/fine/{level}/{row}/{col}.3gwf` and `<dir>/tiles/fine/state.3gwm`. The output is the same on any thread count, and a band resumes: a tile on disk with the right hash is not rewritten.
@@ -164,7 +166,7 @@ Resampling: every tile sample takes the source bilinearly interpolated in the so
 
 ### The ice sheets (BedMachine)
 
-BedMachine Antarctica (version 4) and BedMachine Greenland (version 7) give the ice of the two great ice sheets and the rock under it, measured by radar and interpolated. `water_tiler::ice_sheet` reads them; cutting them into the fine tiles is not built yet. Each is a NetCDF4 file:
+BedMachine Antarctica (version 4) and BedMachine Greenland (version 7) give the ice of the two great ice sheets and the rock under it, measured by radar and interpolated. `water_tiler::ice_sheet` reads them, and the fine tile cut takes them with `--ice-south` and `--ice-north` (below, cutting the ice sheets). Each is a NetCDF4 file:
 
 | | South | North |
 |---|---|---|
@@ -180,6 +182,18 @@ Both on the WGS84 ellipsoid. Variables, each `(y, x)`: `mask` `i8` (0 ocean, 1 l
 - Memory: the reader keeps a class (`u8`), a top (`f32`), and a thickness (`f32`) for every cell, 9 bytes a cell: about 1.6 GB for the south (177.8 million cells) and 1.7 GB for the north (187.5 million cells).
 - Sampling (`IceSheet::sample`): none outside the grid. The class is the nearest cell's: 2 (and 4 in the south) land ice (class 5), 3 floating ice (class 6), otherwise no ice (class 0, distinct from outside the grid). Top and thickness are bilinear between the four cell centers around the point, over those that hold ice, their weights scaled to sum to 1.
 - `water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG` prints the projected point and the sample, to check against the real files.
+
+#### Cutting the ice sheets
+
+`land-water-band` and `land-water-finish` take `--ice-south FILE` and `--ice-north FILE`, either, both, or neither. A place outside both grids is cut exactly as without them.
+
+- Level 0: where the sheet's sample is land ice or floating ice, the sample is that class (5 or 6), fraction 255, surface the top above the ellipsoid in millimeters, depth the thickness in steps of 0.1 m (rounded, at least 1). This wins over whatever GLO-30 says there: a lake on the ice and the sea under a shelf read ice. Where the sheet has no ice, or outside its grid, the sample is GLO-30's, lake depth included.
+- Coarse level 0 tiles: a tile is coarse when GLO-30 makes it uniform (all dry, all ocean, or no raw tile reaches it) and the sheets have ice at every level 4 sample center in the tile or within one level 4 sample of its edges. That test runs first and stops at the first center without ice, so the inside of a sheet costs 62 x 62 sheet samples a tile, not a million. A coarse tile is neither computed nor stored. A uniform tile that fails the test but has ice at some sample is stored.
+- Level 4, sample by sample: the mean of level 3 where that level 3 tile is stored, the uniform value where it is all dry or all ocean, and in a coarse place the sheet's sample at the level 4 sample center (as at level 0). These samples depend on place alone; the finish computes them from the sheets for each level 4 tile before building levels 1 to 3 under it and uses them for both.
+- Levels 1 to 3: a tile whose four children are coarse is coarse and not stored. A stored tile with a coarse child takes that quadrant's samples from level 4 by the sampler's rule in a coarse place (sample `(r, c)` of level `k` is level 4's `(r >> (4 - k), c >> (4 - k))`), so a stored tile and `water_tiles::fine::sample` agree.
+- Levels 5 to 10 as without ice.
+- A band loads only the sheets whose grids its latitudes can reach, computed from each grid's `x` and `y` (the south grid reaches 48.5 S at its corners; the north grid lies between 58.5 N and 84.2 N). The finish loads every sheet named.
+- Memory: a sheet in memory is 9 bytes a cell, about 1.6 GB (south) and 1.7 GB (north). The peak of a band that reaches a sheet is that sheet plus what the band takes without ice; the peak of the finish with both sheets is about 3.3 GB plus what it takes without ice (per thread, one level 4 block: the coarse samples and five tiles of about 11 MB each). These are computed from the array sizes, not measured on the real files. Measured on the 15360 row test grid with a synthetic sheet of 141 x 141 cells (release build, 4 threads): a band took 4.6 s and peaked at 235 MB resident, the finish 0.4 s and 100 MB.
 
 ### Verifying a cut
 

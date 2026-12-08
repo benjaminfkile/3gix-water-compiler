@@ -8,7 +8,7 @@
 # (land-water-finish). The raw names and layout are the terrain compiler's
 # (its scripts/glo30.sh), so one download of a band serves both tilers.
 #
-#   sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX]
+#   sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
 #
 # <work dir> holds tileList.txt and one band of raw tiles at a time, in
 # <work dir>/band-<n>. <geoid cut dir> is a cut of coarse kind 1
@@ -17,14 +17,19 @@
 # With --lake-depth INDEX (an index written by water-tiler lake-depth-index
 # beside the unzipped GLOBathy rasters) lake and river samples take their
 # depth from GLOBathy; a band done with the other setting stops the run.
+# --ice-south FILE and --ice-north FILE (the BedMachine Antarctica and
+# Greenland files) cut the ice sheets in; they are passed to every band and
+# to the finish, and a band done with another ice setting stops the run.
 # Rerun to resume: done bands are skipped, a band in progress downloads only
 # what is missing. Needs curl and the release build of water-tiler
 # (cargo build --release -p water-tiler).
 set -eu
 
-usage="usage: sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX]"
+usage="usage: sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]"
 [ $# -ge 3 ] || { echo "$usage" >&2; exit 2; }
 work=$1 geoid=$2 out=$3 keep=0 depth=
+# The ice options, passed through to every command (paths without spaces).
+ice=
 shift 3
 while [ $# -gt 0 ]; do
     case $1 in
@@ -32,6 +37,11 @@ while [ $# -gt 0 ]; do
         --lake-depth)
             [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
             depth=$2
+            shift ;;
+        --ice-south|--ice-north)
+            [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+            # Absolute, since the script changes directory; no spaces.
+            ice="$ice $1 $(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
             shift ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
@@ -55,9 +65,9 @@ while [ $band -lt 45 ]; do
     # depth setting) stops the run.
     status=0
     if [ -n "$depth" ]; then
-        "$tiler" land-water-done $band "$out" --lake-depth "$depth" || status=$?
+        "$tiler" land-water-done $band "$out" --lake-depth "$depth" $ice || status=$?
     else
-        "$tiler" land-water-done $band "$out" || status=$?
+        "$tiler" land-water-done $band "$out" $ice || status=$?
     fi
     if [ $status -eq 0 ]; then band=$((band + 1)); continue; fi
     [ $status -eq 1 ] || exit $status
@@ -86,13 +96,13 @@ while [ $band -lt 45 ]; do
         echo "   downloaded $(du -sh "$dir" | cut -f1), $(date '+%H:%M:%S')"
     fi
     if [ -n "$depth" ]; then
-        "$tiler" land-water-band $band "$dir" "$geoid" "$out" --lake-depth "$depth"
+        "$tiler" land-water-band $band "$dir" "$geoid" "$out" --lake-depth "$depth" $ice
     else
-        "$tiler" land-water-band $band "$dir" "$geoid" "$out"
+        "$tiler" land-water-band $band "$dir" "$geoid" "$out" $ice
     fi
     [ $keep -eq 1 ] || rm -rf "$dir"
     echo "   tiles so far $(du -sh "$out" | cut -f1), disk free $(df -h "$out" | awk 'NR==2 {print $4}')"
     band=$((band + 1))
 done
 
-"$tiler" land-water-finish "$out"
+"$tiler" land-water-finish "$out" $ice

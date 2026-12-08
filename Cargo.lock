@@ -813,6 +813,9 @@ version = "0.1.0"
 dependencies = [
  "gx-core",
  "gx-module-guest",
+ "hdf5-metno",
+ "ndarray",
+ "tiff",
  "water-tiler",
  "water-tiles",
 ]
