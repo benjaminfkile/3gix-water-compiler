@@ -69,6 +69,7 @@ water-tiler tides DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
+water-tiler glacier SHP DBF RGI_ID
 ```
 
 - `finish`: for every kind whose base level tiles are in `<dir>`, builds the levels above its base level, then `manifest.bin` (the core manifest format, tile id to the SHA-256 of its bytes) and `summary.json` (tiles and bytes per kind and level, the manifest hash).
@@ -220,6 +221,19 @@ Both on the WGS84 ellipsoid. Variables, each `(y, x)`: `mask` `i8` (0 ocean, 1 l
 - A band loads only the sheets whose grids its latitudes can reach, computed from each grid's `x` and `y` (the south grid reaches 48.5 S at its corners; the north grid lies between 58.5 N and 84.2 N). The finish loads every sheet named.
 - Memory: a sheet in memory is 9 bytes a cell, about 1.6 GB (south) and 1.7 GB (north). The peak of a band that reaches a sheet is that sheet plus what the band takes without ice; the peak of the finish with both sheets is about 3.3 GB plus what it takes without ice (per thread, one level 4 block: the coarse samples and five tiles of about 11 MB each). These are computed from the array sizes, not measured on the real files. Measured on the 15360 row test grid with a synthetic sheet of 141 x 141 cells (release build, 4 threads): a band took 4.6 s and peaked at 235 MB resident, the finish 0.4 s and 100 MB.
 
+### Glaciers (Randolph Glacier Inventory 7.0)
+
+The glacier outlines are measured; their thickness is estimated by this compiler (`plan.md`, sources). `water_tiler::glaciers` reads the outlines and puts one glacier on the fine grid with its thickness. Cutting glaciers into the bands is not done yet.
+
+- The data: one shapefile pair per region, `RGI2000-v7.0-G-<NN>_<name>.shp` and `.dbf`, 19 regions, 274,531 glaciers. The `.shp` holds PolygonZ records (shape type 15): a bounding box, the parts (rings: outer rings and holes, the rock islands), the points as longitude and latitude in degrees (WGS84), then Z and M values the reader skips. The `.dbf` is dBase III; the reader finds `rgi_id`, `area_km2`, `zmin_m`, `zmax_m`, and `slope_deg` by name. Record `i` of one file belongs to record `i` of the other.
+- The reader (`read_region`) needs no library: both formats are a few fixed headers. A record of another shape type, a count mismatch between the two files, a missing field, or a value that is not a number is an error naming the file and the record. A null shape is skipped with its attributes. Attributes are converted to SI units (area in m2, slope in radians); the outline keeps the file's degrees.
+- On the fine grid (`rasterize`): over the window of level 0 sample centers the bounding box reaches, a sample is inside when it is inside an odd number of the glacier's rings (ring direction is not used), found row by row in `f64`; a center exactly on an edge is inside when the edge is its west or north side. A box that crosses 180 degrees is an error (none does in the data).
+- The estimate: the mean thickness from the glacier's mean surface slope and height range by the relation of Haeberli and Hoelzle (1995, Annals of Glaciology 21, 206 to 212), which takes ice to flow as a perfectly plastic body. Basal shear stress `tau = 0.005 + 1.598 dH - 0.435 dH^2` bar, `dH` the height range in km, 1.5 bar above 1.6 km, never below 0.005 bar; thickness along the central line `h_f = tau / (f rho g sin(slope))` with `f = 0.8`, `rho = 900 kg/m^3`, `g = 9.81 m/s^2`, the slope at least 1 degree; mean thickness `h_mean = (pi / 4) h_f`. Within the glacier the thickness follows the distance `d` to the nearest sample outside (holes are outside): `h = k (1 - (1 - d / D)^2)`, `D` the largest `d`, `k` such that the mean over the glacier is `h_mean`, at least 0.1 m. The distance is the exact Euclidean distance transform (Felzenszwalb and Huttenlocher), samples as tall as the grid's latitude step on a sphere of 6,371,008.8 m and as wide as that times the cosine of the box's middle latitude.
+- Its limits: a rule of thumb. It gives the right size of ice for a glacier but is tens of percent off for single glaciers, knows nothing of the bed, and puts the thickest ice where the outline is widest, not where the valley is deepest.
+- Deterministic: `+ - * / sqrt floor` and the core library's `sin` and `cos`, sums in a fixed order, so a glacier's raster is the same bytes everywhere.
+- Memory and time: 13 bytes a sample of the window while a glacier is computed, 5 kept. Measured (release build): a synthetic glacier with a window of 13.2 million samples, 10.3 million inside, took 0.37 s and peaked at 168 MB resident.
+- `water-tiler glacier SHP DBF RGI_ID` prints the region's count and area, then the glacier's attributes, `tau`, `h_f`, `h_mean`, its window on the fine grid, the samples inside, `D`, and the largest thickness.
+
 ### Verifying a cut
 
 `sample OUT KIND LAT LON` prints every channel of a kind (by its directory name) in SI units at one point, bilinear on its base level, from the tiles in `OUT`; for `tides` it also prints each constituent's amplitude and phase. Cut a box around each point below and compare. The tiles resample the source, so expect agreement to about the resampling of the two grids, not to the last digit.
@@ -332,4 +346,6 @@ The coarse kinds and the fine tiles are cut from these datasets (`plan.md`, data
 | 5 sea ice | Sea ice concentration (NOAA/NSIDC climate data record G02202 version 6, monthly) | "No constraints on data access or use", citation required | Meier et al. 2026, doi 10.7265/b18j-z797 |
 | fine tiles, depth | GLOBathy lake depth | CC0 1.0 (the data records; the paper is CC BY 4.0) | Khazaei et al. 2022, doi 10.6084/m9.figshare.c.5243309.v1 |
 | fine tiles, ice sheets | BedMachine Antarctica version 4 and Greenland version 7 | no restrictions, citation required | Morlighem 2026, doi 10.5067/POJQI54A45HX and doi 10.5067/7U2049INNRMP |
+| glaciers | Randolph Glacier Inventory 7.0 | CC BY 4.0 | RGI 7.0 Consortium 2023, doi 10.5067/f6jmovy5navz |
+| glaciers, thickness | Glacier thickness | estimated by this compiler (above, glaciers) | |
 | fine tiles | Copernicus DEM GLO-30 with its water body mask | the Copernicus DEM licence (its own text; use, change, and redistribution allowed, commercial too) | "produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved", and "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30"; both pass on to whoever receives the tiles |

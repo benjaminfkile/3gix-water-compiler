@@ -24,11 +24,15 @@
 //!   reader (W3a brief item 3).
 //! - [`sea_ice`]: the yearly terms of sea ice from the NOAA/NSIDC
 //!   concentration record, read and cut (W3c brief items 2 to 5).
+//! - [`glaciers`]: the Randolph Glacier Inventory outlines, one glacier
+//!   on the fine grid, and its estimated thickness (W3b1 brief items 1 to
+//!   3).
 //! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
 
 pub mod geoid;
+pub mod glaciers;
 pub mod ice_sheet;
 pub mod lake_depth;
 pub mod land_water;
