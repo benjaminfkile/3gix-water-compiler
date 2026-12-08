@@ -83,7 +83,50 @@
 //! north one lies between 58.5 N and 84.2 N); [`finish`] loads every sheet
 //! named.
 //!
+//! # Glaciers (W3b2 brief item 2)
+//!
+//! `land-water-band --glaciers DIR` ([`cut_band_glaciers`]) takes the
+//! region pairs of the Randolph Glacier Inventory 7.0 in `DIR`
+//! ([`GlacierDir`]: every `*.shp` with the `.dbf` of the same name).
+//!
+//! - Before the band's tiles are cut, every pair is read and every glacier
+//!   whose bounding box reaches the band's latitudes (and the box, with
+//!   `--box`) is rasterized once, whole, by [`crate::glaciers::rasterize`],
+//!   in parallel; the results are kept in a fixed order, by region file
+//!   name, then record. Glaciers that do not reach the band are dropped as
+//!   their region is read. Of each raster only the rows in the band are
+//!   kept, as the thickness in steps of 0.1 m (`u16`, rounded, at least 1
+//!   inside, 0 outside: [`DepthRaster`]). A glacier across two bands is
+//!   rasterized whole in each, so both have the same values and agree
+//!   along the border.
+//! - A level 0 sample is land ice (class 5, fraction 255) when GLO-30's
+//!   mask says land there (a lake, a river, or the sea inside an outline
+//!   stays what GLO-30 says: the outlines are from about 2000 and the mask
+//!   is newer, and where no raw tile is the sample stays ocean), it is
+//!   inside a glacier's raster, and the ice sheets give no ice there (they
+//!   win, as over GLO-30). Where rasters overlap the first in the fixed
+//!   order wins. Surface: the GLO-30 height of the sample's pixel plus the
+//!   geoid, in millimeters, exactly as a lake's. Depth: the raster's
+//!   thickness in steps.
+//! - A tile that was uniform and now holds glacier samples is stored. The
+//!   coarse test is unchanged: a coarse tile is ice sheet everywhere, which
+//!   wins over glaciers anyway.
+//!
 //! # Memory
+//!
+//! Glaciers: every glacier of a band is kept at 2 bytes a sample of its
+//! window's rows in the band, and while one is rasterized it takes 13
+//! bytes a sample of its whole window on the thread that computes it
+//! ([`crate::glaciers`], memory). A sample is 28.96 m tall and `28.96 cos
+//! (latitude)` m wide, so 1,000 km2 of glacier at 78 degrees is 5.7 million
+//! samples inside, 11 MB kept, more by how poorly the outlines fill their
+//! boxes. Computed, not measured on the real files: a band of four degrees
+//! holding 100,000 km2 of glacier at 78 degrees (more than the inventory
+//! puts in any band: its largest regions, Arctic Canada North and the
+//! Antarctic periphery, hold about 105,000 and 133,000 km2 spread over
+//! several bands) whose windows are twice the glaciers' area would keep
+//! about 2.3 GB, and rasterizing one ice cap of 8,000 km2 at 80 degrees
+//! takes about 1 GB while it runs, once per thread working on one.
 //!
 //! A sheet in memory is 9 bytes a cell ([`crate::ice_sheet`]): about 1.6 GB
 //! for the south and 1.7 GB for the north. So the peak of a band that
@@ -98,16 +141,20 @@
 //!
 //! # Resuming and determinism
 //!
-//! Every tile is a pure function of the raw data, the geoid tiles, and the
-//! ice sheet files. A band writes its level 0 tiles, then
+//! Every tile is a pure function of the raw data, the geoid tiles, the
+//! ice sheet files, and the glacier files. A band writes its level 0 tiles, then
 //! `fine-bands/{band}.entries` (its manifest entries, the state of each of
 //! its level 0 tiles, when cut with lake depth the SHA-256 of the lake
-//! depth index, and the SHA-256 of each ice sheet file named, whether or
-//! not the band loaded it), and that file marks it done. Running a done
+//! depth index, the SHA-256 of each ice sheet file named, whether or
+//! not the band loaded it, and when cut with glaciers one SHA-256 over the
+//! glacier files' names and bytes ([`GlacierDir::sha256`])), and that file
+//! marks it done. Running a done
 //! band again with the same setting rewrites nothing; with a different one
-//! (with depth or without, another index, other ice sheet files) it is an
-//! error that says to cut into a fresh directory, and [`finish_ice`] with
-//! ice sheet files other than the bands' is an error. A tile file that already
+//! (with depth or without, another index, other ice sheet files, other
+//! glacier files or none) it is an error that says to cut into a fresh
+//! directory, and [`finish_ice`] with ice sheet files other than the
+//! bands' is an error, as is [`finish_glaciers`] with another glacier
+//! setting. A tile file that already
 //! holds the right bytes is not written again. Threads only compute tiles
 //! side by side; results are gathered in a fixed order.
 
@@ -129,6 +176,7 @@ use water_tiles::fine::{
 use water_tiles::state::{StateMap, TileState, STATE_ID};
 use water_tiles::{Grid, TileKey};
 
+use crate::glaciers::{rasterize, DepthRaster, GlacierDir};
 use crate::ice_sheet::{self, IceSample, IceSheet, Sheet};
 use crate::lake_depth::LakeDepth;
 use crate::pyramid::{read_tile, write_atomic, PyramidError, TILES_DIR};
@@ -597,6 +645,18 @@ fn level0_sample(pixel: Option<(f32, u8)>, geoid: &Geoid, lat: f64, lon: f64) ->
     }
 }
 
+/// The level 0 sample of glacier ice `steps` thick on a land pixel `h`
+/// meters high at `lat`, `lon` (degrees): the surface formed as a lake's.
+fn glacier_sample(h: f32, geoid: &Geoid, lat: f64, lon: f64, steps: u16) -> Stored {
+    let mm = ((f64::from(h) + geoid.height(lat, lon)) * 1000.0).round();
+    Stored {
+        class: class::LAND_ICE,
+        fraction: 255,
+        surface: mm.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+        depth: steps.max(1),
+    }
+}
+
 /// Whether a raw tile holds some sample center of level 0 tile `(row,
 /// col)`: when none does, every sample is ocean.
 fn reached(sources: &Sources, grid: &Grid, row: u32, col: u32) -> bool {
@@ -630,14 +690,42 @@ fn tile_box(grid: &Grid, row: u32, col: u32) -> (f64, f64, f64, f64) {
     )
 }
 
-/// Level 0 tile `(row, col)` of `grid` (module documentation, values and
-/// ice). `reached`: whether a raw tile reaches it ([`reached`]); `near_ice`:
-/// whether a sheet of `ice` may ([`near_ice`]).
+/// The thickness in steps of the glaciers of `rasters` at each sample of
+/// level 0 tile `(row, col)` of `grid`, the first raster in order winning
+/// where they overlap, 0 where none is; `None` when no raster reaches the
+/// tile.
+fn glacier_depths(rasters: &[&DepthRaster], grid: &Grid, row: u32, col: u32) -> Option<Vec<u16>> {
+    let n = grid.tile_size();
+    let (r0, c0) = (row * n, col * n);
+    let mut out: Option<Vec<u16>> = None;
+    for g in rasters.iter().filter(|g| g.reaches(r0, r0 + n, c0, c0 + n)) {
+        let buf = out.get_or_insert_with(|| vec![0; FINE_TILE_SAMPLES]);
+        let (a, b) = (g.row.max(r0), (g.row + g.rows).min(r0 + n));
+        let (c, d) = (g.col.max(c0), (g.col + g.cols).min(c0 + n));
+        for r in a..b {
+            let src = (r - g.row) as usize * g.cols as usize;
+            let dst = (r - r0) as usize * n as usize;
+            for k in c..d {
+                let v = g.depth[src + (k - g.col) as usize];
+                let o = &mut buf[dst + (k - c0) as usize];
+                if *o == 0 {
+                    *o = v;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Level 0 tile `(row, col)` of `grid` (module documentation, values,
+/// glaciers, and ice). `reached`: whether a raw tile reaches it
+/// ([`reached`]); `near_ice`: whether a sheet of `ice` may ([`near_ice`]).
 #[allow(clippy::too_many_arguments)]
 fn level0_tile(
     sources: &Sources,
     geoid: &Geoid,
     depth: Option<&BlockDepth>,
+    glaciers: &[&DepthRaster],
     ice: &Ice,
     grid: &Grid,
     row: u32,
@@ -654,11 +742,20 @@ fn level0_tile(
     let lon = |j: usize| -180.0 + (f64::from(col * n) + j as f64 + 0.5) / pd;
     let mut samples = Vec::with_capacity(FINE_TILE_SAMPLES);
     if reached {
+        let ice_of = glacier_depths(glaciers, grid, row, col);
         for i in 0..n as usize {
             let la = lat(i);
             for j in 0..n as usize {
                 let lo = lon(j);
-                samples.push(level0_sample(sources.nearest(la, lo), geoid, la, lo));
+                let pixel = sources.nearest(la, lo);
+                let g = ice_of.as_ref().map_or(0, |d| d[i * n as usize + j]);
+                samples.push(match pixel {
+                    // Glacier ice only where GLO-30 says land.
+                    Some((h, m)) if g > 0 && !matches!(m, 1..=3) => {
+                        glacier_sample(h, geoid, la, lo, g)
+                    }
+                    _ => level0_sample(pixel, geoid, la, lo),
+                });
             }
         }
         if let Some(b) = depth {
@@ -744,6 +841,7 @@ fn cut_level0(
     sources: &Sources,
     geoid: &Geoid,
     depth: Option<&BlockDepth>,
+    glaciers: &[&DepthRaster],
     ice: &Ice,
     grid: &Grid,
     out: &Path,
@@ -762,7 +860,7 @@ fn cut_level0(
         return Ok((TileState::Ocean, None));
     }
     let t = level0_tile(
-        sources, geoid, depth, ice, grid, row, col, reached, near_ice,
+        sources, geoid, depth, glaciers, ice, grid, row, col, reached, near_ice,
     )?;
     match t.state() {
         TileState::Stored => Ok((TileState::Stored, Some(write_fine(out, &t)?))),
@@ -808,6 +906,9 @@ pub struct Written {
     pub depth: Option<[u8; DIGEST_LEN]>,
     /// The SHA-256 of the ice sheet files the band was cut with.
     pub ice: IceHashes,
+    /// The SHA-256 of the glacier files the band was cut with
+    /// ([`GlacierDir::sha256`]), `None` when it was cut without glaciers.
+    pub glaciers: Option<[u8; DIGEST_LEN]>,
 }
 
 impl Written {
@@ -829,6 +930,9 @@ impl Written {
         }
         if let Some(h) = &self.ice.north {
             s.push_str(&format!("ice-north {}\n", to_hex(h)));
+        }
+        if let Some(h) = &self.glaciers {
+            s.push_str(&format!("glaciers {}\n", to_hex(h)));
         }
         for &((r, c), st) in &self.states {
             s.push_str(&format!("state {r} {c} {}\n", st.code()));
@@ -867,6 +971,9 @@ impl Written {
                 }
                 "ice-north" => {
                     w.ice.north = Some(parse_hex(f.get(1).copied(), line)?);
+                }
+                "glaciers" => {
+                    w.glaciers = Some(parse_hex(f.get(1).copied(), line)?);
                 }
                 "tile" => {
                     let sha = parse_hex(f.get(2).copied(), line)?;
@@ -948,25 +1055,46 @@ pub fn band_done_setting(
     depth: Option<[u8; DIGEST_LEN]>,
     ice: &IceHashes,
 ) -> Result<bool, LandWaterError> {
+    band_done_glaciers(out, band, depth, ice, None)
+}
+
+/// The glacier setting `g` in words.
+fn glaciers_name(g: Option<[u8; DIGEST_LEN]>) -> String {
+    match g {
+        Some(h) => format!("glacier files {}", to_hex(&h)),
+        None => "no glaciers".to_string(),
+    }
+}
+
+/// [`band_done_setting`] for a band cut also with the glacier files of
+/// SHA-256 `glaciers` ([`GlacierDir::sha256`], `None` for none): an error
+/// when band `band` was done with any other setting.
+pub fn band_done_glaciers(
+    out: &Path,
+    band: u32,
+    depth: Option<[u8; DIGEST_LEN]>,
+    ice: &IceHashes,
+    glaciers: Option<[u8; DIGEST_LEN]>,
+) -> Result<bool, LandWaterError> {
     let path = band_file(out, band);
     if !path.exists() {
         return Ok(false);
     }
     let text = fs::read_to_string(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
     let done = Written::decode(&text)?;
-    let name = |d: Option<[u8; DIGEST_LEN]>, i: &IceHashes| {
+    let name = |d: Option<[u8; DIGEST_LEN]>, i: &IceHashes, g: Option<[u8; DIGEST_LEN]>| {
         let d = match d {
             Some(h) => format!("with the lake depth index {}", to_hex(&h)),
             None => "without lake depth".to_string(),
         };
-        format!("{d}, {}", ice_name(i))
+        format!("{d}, {}, {}", ice_name(i), glaciers_name(g))
     };
-    if done.depth != depth || done.ice != *ice {
+    if done.depth != depth || done.ice != *ice || done.glaciers != glaciers {
         return Err(err(format!(
             "band {band} in {} was cut {}, this run is {}: cut into a fresh directory",
             out.display(),
-            name(done.depth, &done.ice),
-            name(depth, ice)
+            name(done.depth, &done.ice, done.glaciers),
+            name(depth, ice, glaciers)
         )));
     }
     Ok(true)
@@ -1021,13 +1149,71 @@ pub fn cut_band_ice(
     ice_files: &IceFiles,
     threads: usize,
 ) -> Result<Written, LandWaterError> {
+    cut_band_glaciers(
+        grid, band, raw, geoid_dir, out, region, depth, ice_files, None, threads,
+    )
+}
+
+/// Rasterizes, on `threads` threads, every glacier of `dir` whose bounding
+/// box reaches latitudes `south` to `north` (and `region`, when given), and
+/// keeps each one's level 0 rows `from..to` ([`DepthRaster`]), in the order
+/// of [`GlacierDir::read_reaching`] (module documentation, glaciers).
+#[allow(clippy::too_many_arguments)]
+fn band_glaciers(
+    dir: &GlacierDir,
+    grid: &Grid,
+    south: f64,
+    north: f64,
+    region: Option<&Region>,
+    from: u32,
+    to: u32,
+    threads: usize,
+) -> Result<Vec<DepthRaster>, LandWaterError> {
+    let (s, n, w, e) = match region {
+        Some(r) => (
+            south.max(r.lat_min),
+            north.min(r.lat_max),
+            r.lon_min,
+            r.lon_max,
+        ),
+        None => (south, north, -180.0, 180.0),
+    };
+    let all = dir.read_reaching(s, n, w, e).map_err(err)?;
+    parallel(&all, threads, |g| {
+        rasterize(g, grid)
+            .map(|r| DepthRaster::new(&r, from, to))
+            .map_err(err)
+    })
+    .into_iter()
+    .collect()
+}
+
+/// [`cut_band_ice`] with the glaciers of `glaciers` (module documentation,
+/// glaciers): rasterizes those that reach the band before its tiles are
+/// cut and records the SHA-256 of the glacier files. A band already done
+/// with another lake depth, ice, or glacier setting is an error
+/// ([`band_done_glaciers`]).
+#[allow(clippy::too_many_arguments)]
+pub fn cut_band_glaciers(
+    grid: &Grid,
+    band: u32,
+    raw: &Path,
+    geoid_dir: &Path,
+    out: &Path,
+    region: Option<&Region>,
+    depth: Option<&LakeDepth>,
+    ice_files: &IceFiles,
+    glaciers: Option<&GlacierDir>,
+    threads: usize,
+) -> Result<Written, LandWaterError> {
     let nb = bands(grid);
     if band >= nb {
         return Err(err(format!("band {band}: there are {nb}")));
     }
     let depth_hash = depth.map(LakeDepth::sha256);
     let ice_hashes = ice_files.hashes()?;
-    band_done_setting(out, band, depth_hash, &ice_hashes)?;
+    let glacier_hash = glaciers.map(GlacierDir::sha256).transpose().map_err(err)?;
+    band_done_glaciers(out, band, depth_hash, &ice_hashes, glacier_hash)?;
     let lats = band_latitudes(grid, band);
     let deg = band_degrees(grid);
     let north = f64::from(lats[0] + 1);
@@ -1051,10 +1237,25 @@ pub fn cut_band_ice(
     let mut written = Written {
         depth: depth_hash,
         ice: ice_hashes,
+        glaciers: glacier_hash,
         ..Written::default()
     };
     let per = 1u32 << FINE_LEVELS;
     let south = north - f64::from(deg);
+    let band_rows = per * grid.tile_size();
+    let rasters = match glaciers {
+        Some(g) => band_glaciers(
+            g,
+            grid,
+            south,
+            north,
+            region,
+            band * band_rows,
+            (band + 1) * band_rows,
+            threads,
+        )?,
+        None => Vec::new(),
+    };
     let band_lakes = depth.map(|d| d.candidates(None, south, north, -180.0, 180.0));
     for block in 0..grid.tile_cols(FINE_LEVELS) {
         if let Some(r) = region {
@@ -1082,11 +1283,17 @@ pub fn cut_band_ice(
                 f64::from(west + deg),
             ),
         });
+        let (c0, c1) = (block * band_rows, (block + 1) * band_rows);
+        let block_glaciers: Vec<&DepthRaster> = rasters
+            .iter()
+            .filter(|g| g.reaches(band * band_rows, (band + 1) * band_rows, c0, c1))
+            .collect();
         let cut = parallel(&keys, threads, |&(row, col)| {
             cut_level0(
                 &sources,
                 &geoid,
                 block_depth.as_ref(),
+                &block_glaciers,
                 &ice,
                 grid,
                 out,
@@ -1352,7 +1559,22 @@ pub fn finish_ice(
     ice_files: &IceFiles,
     threads: usize,
 ) -> Result<Finished, LandWaterError> {
+    finish_glaciers(out, grid, ice_files, None, threads)
+}
+
+/// [`finish_ice`] that also checks the glacier setting: `glaciers` must be
+/// the files every band was cut with, or `None` when they were cut without
+/// (an error otherwise). The glaciers are only checked, not read: they are
+/// in the level 0 tiles.
+pub fn finish_glaciers(
+    out: &Path,
+    grid: &Grid,
+    ice_files: &IceFiles,
+    glaciers: Option<&GlacierDir>,
+    threads: usize,
+) -> Result<Finished, LandWaterError> {
     let ice_hashes = ice_files.hashes()?;
+    let glacier_hash = glaciers.map(GlacierDir::sha256).transpose().map_err(err)?;
     let (rows0, cols0) = (grid.tile_rows(0), grid.tile_cols(0));
     let mut level0: Vec<Option<TileState>> = vec![None; rows0 as usize * cols0 as usize];
     let mut all: Vec<Entry> = Vec::new();
@@ -1365,6 +1587,13 @@ pub fn finish_ice(
                 "band {band} was cut with {}, this finish is with {}: finish with the bands' ice setting",
                 ice_name(&w.ice),
                 ice_name(&ice_hashes)
+            )));
+        }
+        if w.glaciers != glacier_hash {
+            return Err(err(format!(
+                "band {band} was cut with {}, this finish is with {}: finish with the bands' glacier setting",
+                glaciers_name(w.glaciers),
+                glaciers_name(glacier_hash)
             )));
         }
         all.extend(w.entries);

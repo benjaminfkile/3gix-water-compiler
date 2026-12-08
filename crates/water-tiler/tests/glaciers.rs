@@ -6,9 +6,7 @@ use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use water_tiler::glaciers::{
-    basal_stress, distance, mask, rasterize, read_region, Estimate, Glacier, BAR, MIN_SLOPE,
-};
+use water_tiler::glaciers::{distance, ln, mask, rasterize, read_region, Estimate, Glacier};
 use water_tiles::Grid;
 
 type Ring = Vec<[f64; 2]>;
@@ -204,8 +202,6 @@ fn reader() {
     assert_eq!(g[1].id, "RGI2000-v7.0-G-11-00003");
     assert_eq!(g[2].id, "RGI2000-v7.0-G-11-00004");
     assert!((g[0].area - 81.78e6).abs() < 1e-6);
-    assert_eq!((g[0].zmin, g[0].zmax), (1578.0, 4092.0));
-    assert!((g[0].slope - 12.5 * PI / 180.0).abs() < 1e-15);
     assert_eq!(g[0].bbox, [10.0, 40.0, 20.0, 50.0]);
     assert_eq!(g[0].rings.len(), 2);
     assert_eq!(g[0].rings[1][2], [16.0, 46.0]);
@@ -237,19 +233,30 @@ fn reader_errors() {
         "{e}"
     );
 
-    // A missing field.
-    let fields: Vec<_> = FIELDS.iter().copied().filter(|f| f.0 != "zmax_m").collect();
+    // A missing field; the height and slope fields are not needed.
+    let fields: Vec<_> = FIELDS
+        .iter()
+        .copied()
+        .filter(|f| f.0 != "zmax_m" && f.0 != "slope_deg")
+        .collect();
+    fs::write(&dbf, dbf_bytes(&recs, &fields)).unwrap();
+    assert_eq!(read_region(&shp, &dbf).unwrap().len(), 3);
+    let fields: Vec<_> = FIELDS
+        .iter()
+        .copied()
+        .filter(|f| f.0 != "area_km2")
+        .collect();
     fs::write(&dbf, dbf_bytes(&recs, &fields)).unwrap();
     let e = read_region(&shp, &dbf).unwrap_err().0;
-    assert!(e.contains("r.dbf") && e.contains("zmax_m"), "{e}");
+    assert!(e.contains("r.dbf") && e.contains("area_km2"), "{e}");
 
     // A value that is not a number names the record.
     let mut bad = three();
-    bad[2].nums[3] = "";
+    bad[2].nums[0] = "";
     fs::write(&dbf, dbf_bytes(&bad, &FIELDS)).unwrap();
     let e = read_region(&shp, &dbf).unwrap_err().0;
     assert!(
-        e.contains("r.dbf") && e.contains("record 2") && e.contains("slope_deg"),
+        e.contains("r.dbf") && e.contains("record 2") && e.contains("area_km2"),
         "{e}"
     );
 
@@ -257,9 +264,6 @@ fn reader_errors() {
     let g = Glacier {
         id: "x".into(),
         area: 1.0,
-        zmin: 0.0,
-        zmax: 1.0,
-        slope: 0.1,
         bbox: [-181.0, 0.0, -179.0, 1.0],
         rings: vec![square(-181.0, 0.0, -179.0, 1.0)],
     };
@@ -269,10 +273,7 @@ fn reader_errors() {
 fn glacier(rings: Vec<Ring>) -> Glacier {
     Glacier {
         id: "test".into(),
-        area: 0.0,
-        zmin: 1000.0,
-        zmax: 1500.0,
-        slope: 10.0 * PI / 180.0,
+        area: 2.5e6,
         bbox: bbox(&rings),
         rings,
     }
@@ -405,21 +406,28 @@ fn distance_against_brute_force() {
 }
 
 #[test]
-fn stress_and_slope() {
-    let bar = |dh: f64| basal_stress(dh) / BAR;
-    assert!((bar(0.0) - 0.005).abs() < 1e-12);
-    assert!((bar(0.5) - (0.005 + 0.799 - 0.435 * 0.25)).abs() < 1e-12);
-    assert!((bar(1.6) - (0.005 + 1.598 * 1.6 - 0.435 * 2.56)).abs() < 1e-12);
-    assert_eq!(bar(3.0), 1.5);
-    assert!((bar(-1.0) - 0.005).abs() < 1e-12, "never below 0.005 bar");
-    // The slope floor: flat ice is as thick as at 1 degree.
-    let flat = Estimate::new(0.0, 500.0, 0.0);
-    let one = Estimate::new(0.0, 500.0, MIN_SLOPE);
-    assert_eq!(flat, one);
-    let tau = basal_stress(0.5);
-    let h_f = tau / (0.8 * 900.0 * 9.81 * (1.0f64).to_radians().sin());
-    assert!((one.h_f - h_f).abs() < 1e-9 * h_f);
-    assert!((one.h_mean - PI / 4.0 * h_f).abs() < 1e-9 * h_f);
+fn scaling_law() {
+    for a in [0.01f64, 1.0, 81.78, 8000.0] {
+        let want = 34.0 * a.powf(0.375);
+        let got = Estimate::new(a * 1e6).h_mean;
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{a} km2: {got} vs {want}"
+        );
+        // The volume relation it comes from: V = 0.034 A^1.375 km3.
+        let v = 0.034 * a.powf(1.375);
+        assert!((got / 1000.0 * a - v).abs() <= 1e-9 * v);
+    }
+    // The largest glacier of the Alps: 177 m.
+    assert_eq!(Estimate::new(81.78e6).h_mean.round(), 177.0);
+    assert_eq!(Estimate::new(0.0).h_mean, 0.0);
+    for x in [1e-300, 1e-6, 0.3, 0.75, 1.0, 1.5, 2.0, 3.7, 1e9, 1e300] {
+        assert!(
+            (ln(x) - x.ln()).abs() <= 1e-13 * x.ln().abs().max(1.0),
+            "{x}"
+        );
+    }
+    assert!(ln(0.0).is_nan() && ln(-1.0).is_nan());
 }
 
 #[test]
