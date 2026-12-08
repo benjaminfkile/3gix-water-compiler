@@ -90,6 +90,13 @@
       "sha256": "b3f837ec45bb165222648a994f1fc4e784430af7088f73c1334d1cc4e1f4c548",
       "sources": [],
       "why": "a surface key of another frame: the empty sheet tile"
+    },
+    "14-floating-front": {
+      "key": "s-4-0-12-2801-2459",
+      "origin_utc_ms": 0,
+      "sha256": "63a3da8de6e60debbb5779d6b26ee51f15b8755b0786a519fd7d2f5a59281450",
+      "sources": ["0x0202000013000032", "0x030400000400000c", "0x0403000009000019", "0x800000013c000320", "0x800000013d000320", "0x800100009e000190"],
+      "why": "the front of floating ice: the sea under it at the ice's underside, no rhythm terms there"
     }
   }
 }

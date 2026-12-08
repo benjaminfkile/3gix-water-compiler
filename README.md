@@ -14,7 +14,7 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
 
-The `water` module exists for the sea (height, tides, colour) and for water on land at its mean level with constant material (below, the water module), and the `waves` module for the mean waves of each month (below, the waves module); streams, the yearly level, and `ice` come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the five coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
+The `water` module exists for the sea (height, tides, colour), the sea under floating ice, and water on land at its mean level with constant material (below, the water module), the `waves` module for the mean waves of each month (below, the waves module), and the `ice` module for land ice, floating ice, and sea ice (below, the ice module); streams and the yearly level come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the five coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
 
 ## Crates
 
@@ -23,6 +23,7 @@ The `water` module exists for the sea (height, tides, colour) and for water on l
 - `crates/surface-geo`: what both modules share: the frame from its frame record, the WGS84 ellipsoid and a deterministic inverse tangent, and the latitude, longitude, and local east and north (in frame axes) of a surface tile's vertices.
 - `crates/water-module`: the module of layer `water` (library `water_module`: the WebAssembly module and what the CLI and tests link) and the `water-module` command.
 - `crates/waves-module`: the module of layer `waves` (library `waves_module`) and the `waves-module` command.
+- `crates/ice-module`: the module of layer `ice` (library `ice_module`) and the `ice-module` command. It uses the water module as a library (without its feature `module`, which adds the water module's exports) for the samples, the fill, the levels, the tide, and the compiled state map.
 - `tools/tiles-wasm-check`: the determinism digest as a WebAssembly export, run under Node by `scripts/tiles-node.mjs`.
 
 ## The grid
@@ -289,7 +290,7 @@ water-tiler geoid Und_min2.5x2.5_egm2008_isw=82_WGS84_TideFree_SE out --box 36,3
 water-tiler sample out geoid 37 -119
 ```
 
-`sh scripts/ci.sh` runs format, clippy, the zstd pin check, the WebAssembly builds, the module build, the Node determinism check, the core module determinism harness over `conformance/module` (natively and under Node), the tests, and the dash check, and prints `ci: ok`.
+`sh scripts/ci.sh` runs format, clippy, the zstd pin check, the WebAssembly builds, the module build, the Node determinism check, the core module determinism harness over `conformance/module`, `conformance/waves`, and `conformance/ice` (natively and under Node), the tests, and the dash check, and prints `ci: ok`.
 
 ## The water module
 
@@ -311,8 +312,9 @@ Every vertex of the tile's `67 x 67` top grid (the border ring included) is plac
 
 | Value | Where it comes from |
 |---|---|
-| presence | `round(255 f)` of the sampled water fraction (fine tiles, Copernicus GLO-30 water body mask); a tile with no water at any vertex is the empty sheet tile |
+| presence | `round(255 f)` of the sampled water fraction (fine tiles, Copernicus GLO-30 water body mask), 0 where the sample's class is land ice and where it is floating ice of unknown thickness (depth 0); a tile with no water at any vertex is the empty sheet tile |
 | top, ocean vertex | mean sea surface above the ellipsoid, coarse kind 2 (DTU21), bilinear |
+| top, under floating ice | the underside of the ice, the sample's `surface - depth` (BedMachine); material as at sea; no rhythm terms (the shelf holds the top still; the ice module moves the ice with the tide) |
 | top, lake or river vertex | the fine sample's surface (GLO-30 elevation of the water plus the EGM2008 geoid) |
 | top, dry vertex | the top of the nearest wet vertex of the grid (grid distance, ties to the lower row then the lower column), so the top stays level across a shore and the sheet ends where the ground rises through it |
 | state, density, refractive index | fluid; 1025 kg/m^3 and 1.34 when most wet vertices are ocean, else 1000 kg/m^3 and 1.333 |
@@ -321,7 +323,7 @@ Every vertex of the tile's `67 x 67` top grid (the border ring included) is plac
 | albedo and extinction, lake and river | 0.02, 0.05, 0.04 and 0.6, 0.25, 0.3 per meter (bands long to short): placeholders until fresh water has measured optics |
 | roughness | 0.02 |
 | radiating temperature | 288 K everywhere |
-| rhythms | the 16 tidal constituents below, terms from coarse kind 3 (EOT20) at the vertices `(8p, 8q)` and the parent's at `(16p, 16q)`; a stored vertex that is not ocean takes the terms of the nearest one that is; a tile with no ocean vertex has none |
+| rhythms | the 16 tidal constituents below, terms from coarse kind 3 (EOT20) at the vertices `(8p, 8q)` and the parent's at `(16p, 16q)`; a stored vertex under floating ice has all terms 0; any other stored vertex that is not ocean takes the terms of the nearest one that is; a tile with neither ocean nor water under floating ice has none |
 
 A dry vertex takes the material of its nearest wet vertex too.
 
@@ -365,7 +367,7 @@ water-module conformance DIR
 water-module fixture-state FILE
 ```
 
-`sources` lists what `gx_sources` lists over the compiled map. `--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids) over the directory's own `tiles/fine/state.3gwm` instead of the compiled map, and says so in its output; the grids are that map's, the coarse grid 1/16 as fine. `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `fixture-state FILE` writes the fixture world's state map, the committed `data/fine-state.3gwm`. `conformance DIR` writes the vectors of `conformance/module` (13 cases listed in its `index.json`; the fixture's tides hold values only in K1 and M2 so the tiles compress); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+`sources` lists what `gx_sources` lists over the compiled map. `--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids) over the directory's own `tiles/fine/state.3gwm` instead of the compiled map, and says so in its output; the grids are that map's, the coarse grid 1/16 as fine. `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `fixture-state FILE` writes the fixture world's state map, the committed `data/fine-state.3gwm`. `conformance DIR` writes the vectors of `conformance/module` (14 cases listed in its `index.json`; the fixture's tides hold values only in K1 and M2 so the tiles compress); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## The waves module
 
@@ -394,6 +396,56 @@ waves-module conformance DIR
 ```
 
 `conformance DIR` writes the vectors of `conformance/waves` (a sea key in January and in August, a coast, a key over land only, a cell key, a frame key; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+
+## The ice module
+
+`crates/ice-module` builds `target/module/ice.wasm` (`sh scripts/build-module.sh`): a module of ABI v2 with no imports for the sheet layer `ice`, a solid sheet stacked after the water layer (`matter-format.md` section 13.1: what lies below a sheet is the highest of the base surface and the earlier sheets, so floating ice and sea ice lie on the water). `sh scripts/publish.sh ice MANIFEST_SHA256` uploads it and puts layer `ice` with the water layer's config:
+
+```json
+{"module": "<hash>", "sourceManifest": "<manifest>", "attachment": [4], "sheet": true,
+ "exclusive": false, "maxDepth": {"4": 21}, "spanSeconds": 0, "usesOrigin": false,
+ "inputs": [{"layer": "system", "frames": [4]}]}
+```
+
+The layer goes after `water` in the space's layer order (put the water layer first). Its manifest holds the fine tiles and the coarse kinds 2, 3, and 5. It compiles in the water module's state map (`crates/water-module/data/fine-state.3gwm`), so the two modules are built for the same cut. The keys it answers, its frame, and its failures are the water module's. The vertices, the fine samples, the nearest fill, the parent values, the border ring, and the stored rhythm vertices are the water module's too (`water_module::sheet`), so the two sheets agree where they meet.
+
+| Value | Where it comes from | Measured or estimated |
+|---|---|---|
+| presence, land and floating ice | `round(255 f)` where the fine sample's class is land ice (5) or floating ice (6) (BedMachine, glacier outlines) | measured extent |
+| presence, sea ice | `round(255 f)` where the fine sample is ocean, coarse kind 5 is valid (bilinear valid at least one half), and the fitted amount `g` is above 0 at some time of the year: `mean + sqrt(a1^2 + b1^2) + sqrt(a2^2 + b2^2) > 0` | measured concentration |
+| top, land and floating ice | the fine sample's `surface`, the top of the ice in the fine tiles (below, the ice sheets and the glaciers) | measured |
+| top, sea ice | the mean sea surface (coarse kind 2, as the water module's top there) plus `F` times `mean`, `F = 0.1` the freeboard share | thickness estimated |
+| top, elsewhere | the top of the nearest present vertex (presence decides) | |
+| rhythms | the water module's 16 rates. Floating ice: the tide's terms at the vertex (coarse kind 3), as the water module computes them at sea: the shelf rises and falls with the sea under it. Sea ice: the tide's terms plus `F (a1, b1)` on `SA` and `F (a2, b2)` on `SSA`, the rates the sea ice terms were fitted with (`water_tiles::coarse::sea_ice`). Land ice: none. A stored vertex with no ice takes the terms of the nearest one with floating or sea ice; a tile with neither has no rhythms | tide measured, sea ice thickness estimated |
+| state, density, refractive index | solid, 917 kg/m^3, 1.31 | constants |
+| albedo | land and floating ice 0.80, 0.82, 0.84 (snow on ice); sea ice 0.55, 0.60, 0.62 (bands long to short) | estimates |
+| clarity | an extinction of 20 per meter in every band: snow and bubbly ice hide what is below within centimeters | estimate |
+| roughness | 0.6 | estimate |
+| radiating temperature | 260 K | estimate |
+
+Every material value is a constant until measured ones are cut. A vertex with no ice takes the material of its nearest present vertex. A key with no present vertex in its grid or its border ring is the empty sheet tile; a key whose fine tiles are all dry reads nothing.
+
+The freeboard: floating ice stands above the water by about a tenth of its thickness (`F = 0.1`, ice of 917 kg/m^3 on sea water of 1025 kg/m^3 with a little snow). Where `g` is below 0 the sea ice top lies below the water's top and the sheet has no matter there (`matter-format.md` 13.1), so the ice comes and goes with the year without a new tile.
+
+### Known limits
+
+- Sea ice is drawn where the mean year has more than 15 percent cover, as one sheet: no leads, no floes, no ridges. Its thickness is the tiler's estimate (2.0 m in the north and 1.0 m in the south at full cover), not a measurement.
+- The material is constant; there is no snow season and no melt ponds.
+- The ice's tide terms are the sea's at the vertex, also far inside a shelf where the real shelf flexes less near its grounding line.
+- The water module's top under a shelf does not move with the tide, so the ice's underside and the water's top differ by the tide there.
+
+### Command
+
+```
+ice-module sources KEY
+ice-module describe KEY
+ice-module compile KEY --out FILE
+ice-module tile LAT_DEG LON_DEG LEVEL
+ice-module bench RUNS KEY...
+ice-module conformance DIR
+```
+
+Every command reads the water module's fixture tiles (land ice and floating ice laid over the fine world at 10.6 to 10.9 degrees north, 20.2 to 20.6 east, and the coarse world's made-up sea ice terms) over the compiled state map. `conformance DIR` writes the vectors of `conformance/ice` (inside land ice, across its edge, a floating front, sea with winter ice, sea with ice all year, sea without ice, all dry, a cell key, the registry, a frame key, another frame; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## Data, licences, credits
 

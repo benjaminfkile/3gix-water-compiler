@@ -6,7 +6,8 @@
 //! them, at any level, at each lattice sample's center: coarse tiles from
 //! [`water_tiles::fixture::world`]; fine tiles from
 //! [`water_tiles::fixture::fine_world`] inside its region (latitudes 10 to
-//! 11 degrees, longitudes 20 to 21) and elsewhere from the state of the
+//! 11 degrees, longitudes 20 to 21) with the ice of [`ice_at`] laid over
+//! it (floating ice on the sea and land ice behind it), and elsewhere from the state of the
 //! level 0 tile holding the sample, which is all ocean where the coarse
 //! world is sea at the tile's center and all dry otherwise
 //! ([`state_map`]). Coarser levels are the same world sampled coarser,
@@ -108,10 +109,46 @@ pub fn state_map() -> &'static StateMap {
     })
 }
 
-/// The fine world at latitude and longitude in degrees.
+/// Floating ice of the fixture: latitudes 10.6 to 10.9 degrees,
+/// longitudes 20.2 to 20.3, its front on the sea at 20.2; made-up top 40 m
+/// and thickness 360 m.
+pub const FLOATING: ([f64; 2], [f64; 2]) = ([10.6, 10.9], [20.2, 20.3]);
+
+/// Land ice of the fixture: latitudes 10.6 to 10.9 degrees, longitudes
+/// 20.3 to 20.6 (on the floating ice's landward side); made-up top rising
+/// from 300 m by 2000 m per degree east, thickness 500 m.
+pub const LAND_ICE: ([f64; 2], [f64; 2]) = ([10.6, 10.9], [20.3, 20.6]);
+
+/// The fixture's ice at latitude and longitude in degrees, if any
+/// ([`FLOATING`], [`LAND_ICE`]). It lies over the fine world's land and
+/// over one of its lakes.
+pub fn ice_at(lat: f64, lon: f64) -> Option<Stored> {
+    let inside = |(la, lo): ([f64; 2], [f64; 2])| {
+        (la[0]..la[1]).contains(&lat) && (lo[0]..lo[1]).contains(&lon)
+    };
+    if inside(FLOATING) {
+        return Some(Stored {
+            class: water_tiles::fine::class::FLOATING_ICE,
+            fraction: 255,
+            surface: 40_000,
+            depth: 3_600,
+        });
+    }
+    if inside(LAND_ICE) {
+        return Some(Stored {
+            class: water_tiles::fine::class::LAND_ICE,
+            fraction: 255,
+            surface: (300_000.0 + 2_000_000.0 * (lon - LAND_ICE.1[0])).floor() as i32,
+            depth: 5_000,
+        });
+    }
+    None
+}
+
+/// The fine world at latitude and longitude in degrees, with its ice.
 fn fine_at(lat: f64, lon: f64) -> Stored {
     if (10.0..11.0).contains(&lat) && (20.0..21.0).contains(&lon) {
-        return fine_world(lat, lon);
+        return ice_at(lat, lon).unwrap_or_else(|| fine_world(lat, lon));
     }
     let g = GRIDS.fine;
     let span = f64::from(FINE_TILE_SIZE) * 180.0 / f64::from(g.rows());
@@ -132,10 +169,27 @@ pub fn fine_tile(key: FineKey) -> FineTile {
         // The fixture world has no coarse tile.
         TileState::Stored | TileState::Coarse => {}
     }
-    if key.level == 0 {
-        return water_tiles::fixture::fine_tile(key.row, key.col);
-    }
     let n = g.tile_size();
+    if key.level == 0 {
+        // The fine world's tile, with the ice laid over it at the same
+        // sample centers.
+        let mut t = water_tiles::fixture::fine_tile(key.row, key.col);
+        let per_degree = f64::from(g.rows()) / 180.0;
+        for i in 0..n {
+            let lat = 90.0 - (f64::from(key.row * n + i) + 0.5) / per_degree;
+            for j in 0..n {
+                let lon = -180.0 + (f64::from(key.col * n + j) + 0.5) / per_degree;
+                if let Some(ice) = ice_at(lat, lon) {
+                    let k = (i * n + j) as usize;
+                    t.class[k] = ice.class;
+                    t.fraction[k] = ice.fraction;
+                    t.surface[k] = ice.surface;
+                    t.depth[k] = ice.depth;
+                }
+            }
+        }
+        return t;
+    }
     let mut samples = Vec::with_capacity(water_tiles::fine::FINE_TILE_SAMPLES);
     for i in 0..n {
         let r = g.lattice_row(key.level, i64::from(key.row * n + i));

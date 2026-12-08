@@ -64,7 +64,9 @@ use gx_core::matter::{self, Compression, Section};
 use gx_core::module_io::InputEntry;
 use gx_core::registry::{self, Registry};
 use gx_core::units::Meters;
-use gx_module_guest::{gx_module_v2, FramesSlot, Input, ModuleV2, Request, Tiles};
+#[cfg(feature = "module")]
+use gx_module_guest::gx_module_v2;
+use gx_module_guest::{FramesSlot, Input, ModuleV2, Request, Tiles};
 
 pub use frame::{Frame, FrameError};
 use sheet::{Grids, Sources};
@@ -161,4 +163,5 @@ impl ModuleV2 for WaterModule {
     }
 }
 
+#[cfg(feature = "module")]
 gx_module_v2!(WaterModule);

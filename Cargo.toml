@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/water-tiles", "crates/water-tiler", "crates/surface-geo", "crates/water-module", "crates/waves-module", "tools/tiles-wasm-check"]
+members = ["crates/water-tiles", "crates/water-tiler", "crates/surface-geo", "crates/water-module", "crates/waves-module", "crates/ice-module", "tools/tiles-wasm-check"]
 
 [workspace.package]
 edition = "2021"

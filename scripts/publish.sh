@@ -4,7 +4,7 @@
 # of a space with the module's hash and the source manifest given as the
 # argument (PUT /space/{id}/layer/{layer}).
 #
-# Usage: sh scripts/publish.sh [water | waves] SOURCE_MANIFEST_SHA256
+# Usage: sh scripts/publish.sh [water | waves | ice] SOURCE_MANIFEST_SHA256
 #
 # The layer is `water` (the water module) when not named.
 #
@@ -38,6 +38,14 @@
 # at the Unix epoch and the module reads the month span_index mod 12),
 # the same one input, max depth 21. Its source manifest holds the twelve
 # months' wave kinds.
+#
+# The ice layer's config: a sheet layer as the water layer's (attached to
+# the same frame, not exclusive, not an overlay, usesOrigin false,
+# spanSeconds 0, the same one input, max depth 21), put after the water
+# layer in the space's layer order so floating ice and sea ice lie on the
+# water (matter-format.md section 13.1). Its source manifest holds the fine
+# tiles and the coarse kinds 2, 3, and 5. The layer order is the space's;
+# put the water layer first.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -48,12 +56,12 @@ if [ "$#" -eq 2 ]; then
     shift
 fi
 if [ "$#" -ne 1 ]; then
-    echo "usage: sh scripts/publish.sh [water | waves] SOURCE_MANIFEST_SHA256" >&2
+    echo "usage: sh scripts/publish.sh [water | waves | ice] SOURCE_MANIFEST_SHA256" >&2
     exit 2
 fi
 case "$layer" in
-    water|waves) ;;
-    *) echo "the layer is water or waves" >&2; exit 2 ;;
+    water|waves|ice) ;;
+    *) echo "the layer is water, waves, or ice" >&2; exit 2 ;;
 esac
 manifest=$1
 case "$manifest" in
@@ -88,7 +96,7 @@ case "$reply" in
     *) echo "the hub returned a hash other than $hash" >&2; exit 1 ;;
 esac
 
-if [ "$layer" = water ]; then
+if [ "$layer" = water ] || [ "$layer" = ice ]; then
     config=$(printf '{"module":"%s","sourceManifest":"%s","attachment":[%s],"sheet":true,"exclusive":false,"maxDepth":{"%s":21},"spanSeconds":0,"usesOrigin":false,"inputs":[{"layer":"system","frames":[%s]}]}' \
         "$hash" "$manifest" "$frame" "$frame" "$frame")
 else

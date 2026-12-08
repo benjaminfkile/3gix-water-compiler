@@ -1,0 +1,26 @@
+[package]
+name = "ice-module"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "The ice module: the solid sheet of layer ice, land ice, floating ice with the tide, and sea ice that grows and melts with the year."
+
+[lib]
+name = "ice_module"
+path = "src/lib.rs"
+# `cdylib` is the WebAssembly module; `rlib` is what the CLI and the tests
+# link.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "ice-module"
+path = "src/main.rs"
+
+[dependencies]
+gx-core = { workspace = true }
+gx-module-guest = { workspace = true }
+water-tiles = { path = "../water-tiles" }
+surface-geo = { path = "../surface-geo" }
+# The sheet rules shared with the water module (samples, nearest fill,
+# levels, tide terms, the compiled state map), without its exports.
+water-module = { path = "../water-module", default-features = false }

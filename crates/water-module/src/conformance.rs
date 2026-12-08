@@ -45,7 +45,7 @@ pub struct Vector {
 }
 
 /// The vectors.
-pub const VECTORS: [Vector; 13] = [
+pub const VECTORS: [Vector; 14] = [
     v(
         "01-level0",
         "s-4-0-0-0-0",
@@ -86,6 +86,11 @@ pub const VECTORS: [Vector; 13] = [
         "13-other-frame",
         "s-5-0-2-1-1",
         "a surface key of another frame: the empty sheet tile",
+    ),
+    v(
+        "14-floating-front",
+        "s-4-0-12-2801-2459",
+        "the front of floating ice: the sea under it at the ice's underside, no rhythm terms there",
     ),
 ];
 

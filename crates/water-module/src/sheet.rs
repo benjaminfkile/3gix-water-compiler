@@ -9,20 +9,24 @@
 //! - Where water is: the fine tiles' fraction ([`water_tiles::fine::sample`]
 //!   over the state map) at the fine level for the tile's vertex spacing,
 //!   at every vertex of the `67 x 67` top grid. Presence is
-//!   `round(255 f)`. A tile with no water at any of them is the empty
+//!   `round(255 f)`, but 0 on land ice and on floating ice of unknown
+//!   thickness ([`water_presence`], W7 brief item 1). A tile with no water at any of them is the empty
 //!   sheet tile.
 //! - The top, meters above the ellipsoid: at an ocean vertex the mean sea
-//!   surface (coarse kind 2), at a lake or river vertex (any class above 1)
-//!   the fine sample's surface, at a dry vertex the top of the nearest wet
+//!   surface (coarse kind 2), under floating ice the underside of the ice
+//!   (`surface - depth`), at a lake or river vertex the fine sample's
+//!   surface, at a dry vertex the top of the nearest wet
 //!   vertex of the grid ([`nearest`]: grid distance, ties to the lower row
 //!   then the lower column), so the top stays level across a shore.
 //! - Material ([`crate::optics`]): at ocean vertices from coarse kind 4, at
-//!   lake and river vertices placeholders; a dry vertex takes the material
+//!   lake and river vertices placeholders, under floating ice as at sea; a dry vertex takes the material
 //!   of its nearest wet vertex.
-//! - Rhythms ([`crate::tide`]): a tile with an ocean vertex carries 16; the
-//!   terms at the stored vertices `(8p, 8q)` come from coarse kind 3, a
-//!   stored vertex that is not ocean takes those of the nearest stored
-//!   vertex that is (its own place when none is).
+//! - Rhythms ([`crate::tide`]): a tile with an ocean vertex or water under
+//!   floating ice carries 16; the terms at the stored vertices `(8p, 8q)`
+//!   come from coarse kind 3, a stored vertex under floating ice has none
+//!   (all 0: the shelf holds the top still), any other stored vertex that
+//!   is not ocean takes those of the nearest stored vertex that is (its own
+//!   place when none is) ([`stored_terms`]).
 //! - Parent values: the same rules at the parent tile's vertices (the even
 //!   vertices) with the parent's sampling levels; at level 0 the tile's
 //!   own levels.
@@ -302,16 +306,61 @@ pub fn nearest(side: usize, mask: &[bool]) -> Option<Vec<usize>> {
     Some(out)
 }
 
-/// The fine samples and places of a square grid of vertices.
-struct Samples {
-    side: usize,
-    places: Vec<(f64, f64)>,
-    fine: Vec<FineSample>,
-    presence: Vec<u8>,
+/// The fine samples, places, and presence of a square grid of vertices,
+/// shared with the ice module.
+pub struct Samples {
+    /// Vertices along a side.
+    pub side: usize,
+    /// Latitude and longitude of every vertex (radians), row major.
+    pub places: Vec<(f64, f64)>,
+    /// The fine sample at every vertex.
+    pub fine: Vec<FineSample>,
+    /// The presence byte at every vertex.
+    pub presence: Vec<u8>,
+}
+
+/// The water's presence byte of a fine sample: `round(255 f)`, except 0 on
+/// land ice and on floating ice of unknown thickness (depth 0).
+pub fn water_presence(s: &FineSample) -> u8 {
+    match s.class {
+        class::LAND_ICE => 0,
+        class::FLOATING_ICE if s.depth <= 0.0 => 0,
+        _ => byte(s.fraction),
+    }
 }
 
 impl Samples {
-    /// Vertices `(first + step a, first + step b)`, `a, b` in `0..side`.
+    /// Vertices `(first + step a, first + step b)`, `a, b` in `0..side`,
+    /// sampled on fine `level`, with the presence `presence` gives from
+    /// each vertex's place and fine sample.
+    pub fn read(
+        src: &Sources,
+        key: &SurfaceKey,
+        (side, first, step): (usize, i64, i64),
+        level: u8,
+        mut presence: impl FnMut((f64, f64), &FineSample) -> Result<u8, TileError>,
+    ) -> Result<Samples, TileError> {
+        let mut places = Vec::with_capacity(side * side);
+        let mut samples = Vec::with_capacity(side * side);
+        let mut bytes = Vec::with_capacity(side * side);
+        for b in 0..side as i64 {
+            for a in 0..side as i64 {
+                let (lat, lon) = lat_lon(key, first + step * a, first + step * b);
+                let f = fine::sample(level, lat, lon, &src.fine, src.states)?;
+                bytes.push(presence((lat, lon), &f)?);
+                places.push((lat, lon));
+                samples.push(f);
+            }
+        }
+        Ok(Samples {
+            side,
+            places,
+            fine: samples,
+            presence: bytes,
+        })
+    }
+
+    /// The water's samples ([`water_presence`]).
     fn new(
         src: &Sources,
         key: &SurfaceKey,
@@ -320,50 +369,62 @@ impl Samples {
         step: i64,
         level: u8,
     ) -> Result<Samples, TileError> {
-        let mut places = Vec::with_capacity(side * side);
-        let mut samples = Vec::with_capacity(side * side);
-        for b in 0..side as i64 {
-            for a in 0..side as i64 {
-                let (lat, lon) = lat_lon(key, first + step * a, first + step * b);
-                places.push((lat, lon));
-                samples.push(fine::sample(level, lat, lon, &src.fine, src.states)?);
-            }
-        }
-        let presence = samples.iter().map(|s| byte(s.fraction)).collect();
-        Ok(Samples {
-            side,
-            places,
-            fine: samples,
-            presence,
+        Samples::read(src, key, (side, first, step), level, |_, s| {
+            Ok(water_presence(s))
         })
     }
 
-    fn wet(&self, k: usize) -> bool {
+    /// Whether vertex `k` is present.
+    pub fn wet(&self, k: usize) -> bool {
         self.presence[k] > 0
     }
 
-    fn ocean(&self, k: usize) -> bool {
-        self.wet(k) && self.fine[k].class == class::OCEAN
+    /// Whether vertex `k` is present and its class is `c`.
+    pub fn is(&self, k: usize, c: u8) -> bool {
+        self.wet(k) && self.fine[k].class == c
     }
 
-    /// The top at every vertex: wet ones from their own class, dry ones
-    /// from the nearest wet one (0 when none is wet).
-    fn tops(
+    fn ocean(&self, k: usize) -> bool {
+        self.is(k, class::OCEAN)
+    }
+
+    /// Water under floating ice at vertex `k`.
+    fn floating(&self, k: usize) -> bool {
+        self.is(k, class::FLOATING_ICE)
+    }
+
+    /// The top at every vertex: present ones from `own`, the others from
+    /// the nearest present one ([`nearest`]; 0 when none is present), and
+    /// the nearest present vertex of each.
+    pub fn fill(
         &self,
-        src: &Sources,
-        sea_level: u8,
+        mut own: impl FnMut(usize) -> Result<f64, TileError>,
     ) -> Result<(Vec<f32>, Option<Vec<usize>>), TileError> {
         let n = self.side * self.side;
         let mask: Vec<bool> = (0..n).map(|k| self.wet(k)).collect();
         let Some(near) = nearest(self.side, &mask) else {
             return Ok((vec![0.0; n], None));
         };
-        let mut own = vec![0.0f64; n];
+        let mut tops = vec![0.0f64; n];
         for k in 0..n {
-            if !mask[k] {
-                continue;
+            if mask[k] {
+                tops[k] = own(k)?;
             }
-            own[k] = if self.ocean(k) {
+        }
+        Ok((near.iter().map(|&s| tops[s] as f32).collect(), Some(near)))
+    }
+
+    /// The water's top at every vertex: the mean sea surface at an ocean
+    /// vertex, the underside of the ice (`surface - depth`) under floating
+    /// ice, the sample's surface elsewhere; dry vertices from the nearest
+    /// wet one.
+    fn tops(
+        &self,
+        src: &Sources,
+        sea_level: u8,
+    ) -> Result<(Vec<f32>, Option<Vec<usize>>), TileError> {
+        self.fill(|k| {
+            if self.ocean(k) {
                 let (lat, lon) = self.places[k];
                 bilinear(
                     &src.grids.coarse,
@@ -373,12 +434,13 @@ impl Samples {
                     lon,
                     0,
                     &src.coarse,
-                )?
+                )
+            } else if self.floating(k) {
+                Ok(self.fine[k].surface - self.fine[k].depth)
             } else {
-                self.fine[k].surface
-            };
-        }
-        Ok((near.iter().map(|&s| own[s] as f32).collect(), Some(near)))
+                Ok(self.fine[k].surface)
+            }
+        })
     }
 }
 
@@ -420,20 +482,27 @@ pub fn tide_terms(
 
 /// The rhythm terms at the stored vertices `(step p, step q)` of a grid
 /// of samples whose vertex `(0, 0)` is sample `(offset, offset)` and whose
-/// stored vertices are every `stride`-th sample.
-fn rhythm_terms(
-    src: &Sources,
+/// stored vertices are every `stride`-th sample (`grid` is `(side, offset,
+/// stride)`). A stored vertex where `zero` holds has all terms 0; one where
+/// `carries` holds has `terms` of its own sample; any other takes those of
+/// the nearest stored vertex that carries, or when none does its own
+/// sample's `terms` if `own_when_none`, else 0.
+pub fn stored_terms(
     s: &Samples,
-    side: usize,
-    offset: usize,
-    stride: usize,
-    level: u8,
+    (side, offset, stride): (usize, usize, usize),
+    carries: impl Fn(usize) -> bool,
+    zero: impl Fn(usize) -> bool,
+    own_when_none: bool,
+    mut terms: impl FnMut(usize) -> Result<[(f64, f64); RHYTHMS], TileError>,
 ) -> Result<Vec<RhythmTerms>, TileError> {
     let at = |p: usize, q: usize| (offset + stride * q) * s.side + offset + stride * p;
-    let mask: Vec<bool> = (0..side * side)
-        .map(|k| s.ocean(at(k % side, k / side)))
-        .collect();
-    let near = nearest(side, &mask).unwrap_or_else(|| (0..side * side).collect());
+    let sample = |k: usize| at(k % side, k / side);
+    let mask: Vec<bool> = (0..side * side).map(|k| carries(sample(k))).collect();
+    let near = match nearest(side, &mask) {
+        Some(n) => n.into_iter().map(Some).collect(),
+        None if own_when_none => (0..side * side).map(Some).collect(),
+        None => vec![None; side * side],
+    };
     let mut cache: BTreeMap<usize, [(f64, f64); RHYTHMS]> = BTreeMap::new();
     let mut out: Vec<RhythmTerms> = (0..RHYTHMS)
         .map(|_| RhythmTerms {
@@ -441,18 +510,43 @@ fn rhythm_terms(
             sin: Vec::with_capacity(side * side),
         })
         .collect();
-    for &from in &near {
-        if let std::collections::btree_map::Entry::Vacant(e) = cache.entry(from) {
-            let (lat, lon) = s.places[at(from % side, from / side)];
-            e.insert(tide_terms(&src.grids, &src.coarse, level, lat, lon)?);
-        }
-        let t = &cache[&from];
+    for (k, from) in near.into_iter().enumerate() {
+        let t = match from {
+            Some(from) if !zero(sample(k)) => {
+                if let std::collections::btree_map::Entry::Vacant(e) = cache.entry(from) {
+                    e.insert(terms(sample(from))?);
+                }
+                cache[&from]
+            }
+            _ => [(0.0, 0.0); RHYTHMS],
+        };
         for (r, o) in out.iter_mut().enumerate() {
             o.cos.push(t[r].0 as f32);
             o.sin.push(t[r].1 as f32);
         }
     }
     Ok(out)
+}
+
+/// The water's rhythm terms ([`stored_terms`]): carried by ocean vertices,
+/// 0 under floating ice, from coarse kind 3 on `level`.
+fn rhythm_terms(
+    src: &Sources,
+    s: &Samples,
+    grid: (usize, usize, usize),
+    level: u8,
+) -> Result<Vec<RhythmTerms>, TileError> {
+    stored_terms(
+        s,
+        grid,
+        |k| s.ocean(k),
+        |k| s.floating(k),
+        true,
+        |k| {
+            let (lat, lon) = s.places[k];
+            tide_terms(&src.grids, &src.coarse, level, lat, lon)
+        },
+    )
 }
 
 /// The sheet tile of `key` from `src`, or `None` when no vertex of the top
@@ -483,10 +577,10 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
             presence.push(s.presence[k]);
             if s.wet(k) {
                 wet += 1;
-                ocean += usize::from(s.ocean(k));
+                ocean += usize::from(s.ocean(k) || s.floating(k));
             }
             let from = near[k];
-            let m = if s.ocean(from) {
+            let m = if s.ocean(from) || s.floating(from) {
                 if let Some(m) = cache.get(&from) {
                     *m
                 } else {
@@ -529,17 +623,15 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
         }
     }
     let sea = 2 * ocean > wet;
-    let has_ocean = (0..TOP_SIDE * TOP_SIDE).any(|k| s.ocean(k));
+    let has_ocean = (0..TOP_SIDE * TOP_SIDE).any(|k| s.ocean(k) || s.floating(k));
     let (rates, terms, parent_terms) = if has_ocean {
         (
             tide::rates(),
-            rhythm_terms(src, &s, RHYTHM_SIDE, 1, RHYTHM_STEP, own.tides)?,
+            rhythm_terms(src, &s, (RHYTHM_SIDE, 1, RHYTHM_STEP), own.tides)?,
             rhythm_terms(
                 src,
                 &p,
-                PARENT_RHYTHM_SIDE,
-                1,
-                PARENT_RHYTHM_STEP / 2,
+                (PARENT_RHYTHM_SIDE, 1, PARENT_RHYTHM_STEP / 2),
                 par.tides,
             )?,
         )

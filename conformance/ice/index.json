@@ -1,0 +1,81 @@
+{
+  "cases": {
+    "01-ice-sheet": {
+      "key": "s-4-0-12-2811-2460",
+      "origin_utc_ms": 0,
+      "sha256": "9d09d62daa2604ed43f09ab982a3c9ab40ce767b3e178990f1663bf6b536ba70",
+      "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013c000321", "0x800000013d000321", "0x800100009e000190"],
+      "why": "inside land ice: its top, no rhythms"
+    },
+    "02-ice-edge": {
+      "key": "s-4-0-12-2811-2454",
+      "origin_utc_ms": 0,
+      "sha256": "3f9936074a39eaff10ff6682ec586d1297e65fc615bb8fb27cef34994fcd00f0",
+      "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013d000321", "0x800100009e000190"],
+      "why": "across the edge of land ice on land"
+    },
+    "03-floating-front": {
+      "key": "s-4-0-12-2801-2459",
+      "origin_utc_ms": 0,
+      "sha256": "70d799b2c12a1bd41f9706f83a0f39a369aede92d1431cdc76f8b26c99fd9b85",
+      "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013c000320", "0x800000013d000320", "0x800100009e000190"],
+      "why": "the front of floating ice on the sea: the ice's top with the tide's terms"
+    },
+    "04-winter-sea-ice": {
+      "key": "s-4-0-8-61-237",
+      "origin_utc_ms": 0,
+      "sha256": "da17d1080636ee11503e4b3d8cbc1a846ecb112e2dea3b48cf073dfe23714430",
+      "sources": ["0x020200000d000026", "0x0304000003000009", "0x0505000001000004", "0x800400000d000026", "0x8005000006000013"],
+      "why": "open sea with ice in winter only: the yearly terms on SA and SSA"
+    },
+    "05-all-year-sea-ice": {
+      "key": "s-4-0-8-122-111",
+      "origin_utc_ms": 0,
+      "sha256": "caa4c8e7be83bff2d0fbd46ddbe90c565864c55cdea736180be343e0366a1561",
+      "sources": ["0x020200001800002c", "0x030400000600000b", "0x0505000003000005", "0x800400001800002c", "0x800500000c000016"],
+      "why": "open sea with ice all year"
+    },
+    "06-sea-no-ice": {
+      "key": "s-4-4-8-178-111",
+      "origin_utc_ms": 0,
+      "sha256": "8f49fea820f6b0b943d3ff0ce77aeb30c9e57b77fe771d40e9c0ddb83e2b5e25",
+      "sources": ["0x0202000005000028", "0x030400000100000a", "0x0505000000000005", "0x8004000005000028", "0x8005000002000014"],
+      "why": "open sea that never has ice: the empty sheet tile"
+    },
+    "07-dry": {
+      "key": "s-4-3-8-128-201",
+      "origin_utc_ms": 0,
+      "sha256": "dcbff53ace4789903cc7906822d2d7173b65f10460b6d0730698df181ace264c",
+      "sources": [],
+      "why": "all dry fine tiles: the empty sheet tile, no sources"
+    },
+    "08-cell": {
+      "key": "4-3-4-4-4",
+      "origin_utc_ms": 0,
+      "sha256": "9bcece1fadea9ddad9cc34078b2e661e28bc8b4e99f9aab13eab6f041fb41232",
+      "sources": [],
+      "why": "a cell key: the empty section"
+    },
+    "09-registry": {
+      "key": "registry",
+      "origin_utc_ms": 0,
+      "sha256": "7e57bc1e3d9c540188dcebfc67d5ebc01ccde9cc629d18bfba8f8dc2aa4c3be8",
+      "sources": [],
+      "why": "the empty registry"
+    },
+    "10-frame": {
+      "key": "frame-4",
+      "origin_utc_ms": 0,
+      "sha256": "13e15669638bbc3b6439b2751940d73b0f666d0788b06888cd8211886b182f4b",
+      "sources": [],
+      "why": "a frame key: the empty record"
+    },
+    "11-other-frame": {
+      "key": "s-5-0-2-1-1",
+      "origin_utc_ms": 0,
+      "sha256": "b3f837ec45bb165222648a994f1fc4e784430af7088f73c1334d1cc4e1f4c548",
+      "sources": [],
+      "why": "a surface key of another frame: the empty sheet tile"
+    }
+  }
+}

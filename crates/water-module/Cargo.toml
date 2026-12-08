@@ -16,6 +16,12 @@ crate-type = ["cdylib", "rlib"]
 name = "water-module"
 path = "src/main.rs"
 
+[features]
+# The module's exports (`gx_module_v2!`). The ice module links this crate
+# as a library without them, so its WebAssembly binary exports only its own.
+default = ["module"]
+module = []
+
 [dependencies]
 gx-core = { workspace = true }
 gx-module-guest = { workspace = true }
