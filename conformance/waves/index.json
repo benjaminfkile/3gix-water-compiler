@@ -1,0 +1,58 @@
+{
+  "cases": {
+    "01-sea-january": {
+      "key": "s-4-0-6-20-30",
+      "origin_utc_ms": 0,
+      "span_index": 0,
+      "span_seconds": 2629746,
+      "sha256": "cad6d69f6004497226bd406b430a7016a7dd7c5ded72d7fce8ac5d4f5f9d6c27",
+      "sources": ["0x1006000001000002"],
+      "why": "open sea in January (span 0)"
+    },
+    "02-sea-august": {
+      "key": "s-4-0-6-20-30",
+      "origin_utc_ms": 0,
+      "span_index": 667,
+      "span_seconds": 2629746,
+      "sha256": "e9d98c3dc0ace919d0b8729b248411884b1a1d69b691a77a8c677a9d60eccdfc",
+      "sources": ["0x1706000001000002"],
+      "why": "the same key in August (span 667, 667 mod 12 = 7)"
+    },
+    "03-coast": {
+      "key": "s-4-0-3-5-5",
+      "origin_utc_ms": 0,
+      "span_index": 3,
+      "span_seconds": 2629746,
+      "sha256": "da2d83bc6440fec464ccea81f8194edea4f0ab7e62d6cb24a5a4b8ab2bd8d651",
+      "sources": ["0x1306000000000003", "0x1306000001000003"],
+      "why": "a coast: covered over the sea only"
+    },
+    "04-land": {
+      "key": "s-4-0-6-50-6",
+      "origin_utc_ms": 0,
+      "span_index": 5,
+      "span_seconds": 2629746,
+      "sha256": "60b504a4a366421e6d42015d2ea87d6688c70be6e832f98f30be0e437910603d",
+      "sources": ["0x1506000001000003"],
+      "why": "land only: the empty overlay tile"
+    },
+    "05-cell": {
+      "key": "4-3-4-4-4",
+      "origin_utc_ms": 0,
+      "span_index": 0,
+      "span_seconds": 2629746,
+      "sha256": "9bcece1fadea9ddad9cc34078b2e661e28bc8b4e99f9aab13eab6f041fb41232",
+      "sources": [],
+      "why": "a cell key: the empty section"
+    },
+    "06-frame": {
+      "key": "frame-4",
+      "origin_utc_ms": 0,
+      "span_index": 0,
+      "span_seconds": 2629746,
+      "sha256": "13e15669638bbc3b6439b2751940d73b0f666d0788b06888cd8211886b182f4b",
+      "sources": [],
+      "why": "a frame key: the empty record"
+    }
+  }
+}

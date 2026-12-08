@@ -55,7 +55,8 @@ node scripts/tiles-node.mjs \
 
 echo "== module determinism harness"
 # The core library's harness (core docs/modules.md): every vector in
-# conformance/module through the native module host (which also runs the
+# conformance/module (the water module) and conformance/waves (the waves
+# module) through the native module host (which also runs the
 # host's admission checks: no imports, no forbidden instructions) and
 # through Node. It runs from the core checkout cargo fetched for the gx-core
 # dependency, or from GX_CORE_DIR when set.
@@ -71,6 +72,8 @@ cargo build -q --release --manifest-path "$core/Cargo.toml" \
 status=0
 target/harness/release/gx-module-run target/module/water.wasm conformance/module || status=1
 node "$core/scripts/module-node.mjs" target/module/water.wasm conformance/module || status=1
+target/harness/release/gx-module-run target/module/waves.wasm conformance/waves || status=1
+node "$core/scripts/module-node.mjs" target/module/waves.wasm conformance/waves || status=1
 if [ "$status" -ne 0 ]; then
     echo "module determinism: FAILED" >&2
     exit 1

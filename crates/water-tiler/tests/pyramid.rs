@@ -201,11 +201,11 @@ fn every_level_matches_an_independent_pyramid_and_golden_hashes() {
         assert_eq!(to_hex(&sha256(&bytes)), want, "{key}");
     }
     // Geoid levels 3 to 5, sea surface 2 to 5, tides 4 and 5, optics 3 to
-    // 5, sea ice 5.
-    assert_eq!(report.tiles, 23 + (45 + 23) + 8 + 23 + 2);
+    // 5, sea ice 5, the twelve wave kinds 5.
+    assert_eq!(report.tiles, 23 + (45 + 23) + 8 + 23 + 2 + 12 * 2);
     assert_eq!(
         to_hex(&report.manifest_hash),
-        "90ef7b05bd880ceecf8ee458f40153b65c878167596e62617fb3399fb69f1451"
+        "d8f1be4c8798e31e936494dcdc35766ba736c730169d9ace50e740c790884b19"
     );
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -221,8 +221,9 @@ fn the_same_bytes_on_any_thread_count_and_resumable() {
         fs::read(a.join(MANIFEST_FILE)).unwrap(),
         fs::read(b.join(MANIFEST_FILE)).unwrap()
     );
-    // Base levels: geoid 15, sea surface 45, tides 6, optics 15, sea ice 2.
-    assert_eq!(wa, 15 + 45 + 6 + 15 + 2);
+    // Base levels: geoid 15, sea surface 45, tides 6, optics 15, sea ice 2,
+    // each wave kind 2.
+    assert_eq!(wa, 15 + 45 + 6 + 15 + 2 + 12 * 2);
     assert_eq!(ra.written + wa, ra.tiles);
 
     // Running again writes nothing and gives the same manifest.

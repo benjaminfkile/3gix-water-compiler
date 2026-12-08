@@ -32,7 +32,6 @@
 //! depend on the machine or the thread count.
 
 use std::collections::BTreeMap;
-use std::f64::consts::{FRAC_PI_2, PI};
 
 use gx_core::key::SurfaceKey;
 use gx_core::matter::Compression;
@@ -40,7 +39,6 @@ use gx_core::sheet::{
     self, RhythmTerms, SheetTile, State, PARENT_RHYTHM_SIDE, PARENT_RHYTHM_STEP, PARENT_TOP_SIDE,
     PARENT_VERTICES, RHYTHM_SIDE, RHYTHM_STEP, TILE_VERTICES, TOP_SIDE,
 };
-use gx_core::surface::{ellipsoid_point, vertex_direction, TILE_QUADS};
 use water_tiles::coarse::{
     optics as channel, tide_channel, TileKey, SEA_SURFACE, TIDES, WATER_OPTICS,
 };
@@ -48,13 +46,9 @@ use water_tiles::fine::{self, class, FineKey, FineSample, FineTile, FINE_LEVELS}
 use water_tiles::state::{StateMap, TileState};
 use water_tiles::{bilinear, level_for, tiles_for_region, Grid, Tile, TileError};
 
-use crate::geodesy::{atan2, A, B};
 use crate::optics::{self, byte, ClarityCodes};
 use crate::tide::{self, RHYTHMS, TABLE};
-
-/// Widening of a tile's latitude and longitude box, radians, against
-/// rounding in the vertex positions (about 6 mm on the ground).
-pub const ANGLE_MARGIN: f64 = 1e-9;
+pub use surface_geo::vertex::{bounds, holds_pole, lat_lon, spacing, ANGLE_MARGIN};
 
 /// Fine samples per coarse sample along a side: the fine grid's spacing is
 /// 1/16 of the coarse grid's.
@@ -131,12 +125,6 @@ impl<'m> Sources<'m> {
     }
 }
 
-/// The vertex spacing of a tile of `level`, radians: a quarter turn over
-/// `TILE_QUADS 2^level`.
-pub fn spacing(level: u8) -> f64 {
-    FRAC_PI_2 / (TILE_QUADS as f64 * (1u64 << level.min(62)) as f64)
-}
-
 /// The pyramid levels one vertex spacing reads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Levels {
@@ -168,63 +156,6 @@ impl Levels {
         let p = if key.level == 0 { s } else { 2.0 * s };
         (Levels::new(grids, s), Levels::new(grids, p))
     }
-}
-
-/// Geodetic latitude and longitude (radians) of the tile vertex `(i, j)`.
-pub fn lat_lon(key: &SurfaceKey, i: i64, j: i64) -> (f64, f64) {
-    let (_, n) = ellipsoid_point(vertex_direction(key, i, j), A, B);
-    let lat = atan2(n[2], (n[0] * n[0] + n[1] * n[1]).sqrt());
-    (lat, atan2(n[1], n[0]))
-}
-
-/// Whether the tile holds a pole: a polar face whose tile covers the
-/// face's center.
-pub fn holds_pole(key: &SurfaceKey) -> bool {
-    if key.face < 4 {
-        return false;
-    }
-    let half = 1u32 << key.level >> 1;
-    let covers = |t: u32| key.level == 0 || t == half || t + 1 == half;
-    covers(key.x) && covers(key.y)
-}
-
-/// The latitude and longitude box of every vertex the tile samples, the
-/// border ring and the parent's ring (vertices `-2` to `66`) included
-/// (radians, longitudes unwrapped from the first vertex's, so a box
-/// across 180 degrees reaches past it). A tile holding a pole spans every
-/// longitude.
-pub fn bounds(key: &SurfaceKey) -> (f64, f64, f64, f64) {
-    let last = TILE_QUADS as i64 + 2;
-    let (lat0, lon0) = lat_lon(key, -2, -2);
-    let (mut lat_lo, mut lat_hi, mut lon_lo, mut lon_hi) = (lat0, lat0, lon0, lon0);
-    for j in -2..=last {
-        for i in -2..=last {
-            let (lat, mut lon) = lat_lon(key, i, j);
-            if lon - lon0 > PI {
-                lon -= 2.0 * PI;
-            } else if lon - lon0 < -PI {
-                lon += 2.0 * PI;
-            }
-            lat_lo = lat_lo.min(lat);
-            lat_hi = lat_hi.max(lat);
-            lon_lo = lon_lo.min(lon);
-            lon_hi = lon_hi.max(lon);
-        }
-    }
-    if holds_pole(key) {
-        let (south, north) = if key.face == 4 {
-            (lat_lo - ANGLE_MARGIN, FRAC_PI_2)
-        } else {
-            (-FRAC_PI_2, lat_hi + ANGLE_MARGIN)
-        };
-        return (south, north, -PI - 1.0, PI + 1.0);
-    }
-    (
-        lat_lo - ANGLE_MARGIN,
-        lat_hi + ANGLE_MARGIN,
-        lon_lo - ANGLE_MARGIN,
-        lon_hi + ANGLE_MARGIN,
-    )
 }
 
 /// The uniform state of fine tile `(row, col)` of `level` as far as the

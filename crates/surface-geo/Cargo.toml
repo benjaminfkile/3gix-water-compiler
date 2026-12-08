@@ -1,0 +1,9 @@
+[package]
+name = "surface-geo"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "The frame, geodesy, and vertex placement the water compiler's modules share."
+
+[dependencies]
+gx-core = { workspace = true }
