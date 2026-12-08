@@ -19,6 +19,8 @@
 //!   their ids, coarser levels, and sampling (W2a brief items 1 to 3).
 //! - [`state`]: the state map (`3GWM`, version 1): which fine tiles are
 //!   stored and which are all dry or all ocean (W2a2 brief item 1).
+//! - [`sea_ice_limits`]: the two latitudes outside which sea ice can occur
+//!   (`3GSL`, version 1), which the ice module compiles in (W11 brief item 3).
 //! - [`sample`]: bilinear sampling of one channel over a level, across tile
 //!   edges, from tiles the caller supplies.
 //! - [`fixture`]: the synthetic world tests and timing use.
@@ -41,6 +43,7 @@ pub mod fine;
 pub mod fixture;
 pub mod grid;
 pub mod sample;
+pub mod sea_ice_limits;
 pub mod state;
 
 pub use coarse::{Kind, Tile, TileError, TileKey, KINDS};

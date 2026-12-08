@@ -46,7 +46,7 @@ pub struct Vector {
 }
 
 /// The vectors.
-pub const VECTORS: [Vector; 6] = [
+pub const VECTORS: [Vector; 9] = [
     v(
         "01-sea-january",
         "s-4-0-6-20-30",
@@ -69,10 +69,28 @@ pub const VECTORS: [Vector; 6] = [
         "04-land",
         "s-4-0-6-50-6",
         5,
-        "land only: the empty overlay tile",
+        "land only, all round: the empty overlay tile flagged ENDS",
     ),
     v("05-cell", "4-3-4-4-4", 0, "a cell key: the empty section"),
     v("06-frame", "frame-4", 0, "a frame key: the empty record"),
+    v(
+        "07-ends",
+        "s-4-3-3-1-1",
+        5,
+        "dry land all round: the empty overlay tile flagged ENDS, no sources",
+    ),
+    v(
+        "08-below-ends",
+        "s-4-3-6-9-10",
+        5,
+        "a key below 07-ends: also the empty overlay tile flagged ENDS",
+    ),
+    v(
+        "09-empty-near-sea",
+        "s-4-3-5-0-8",
+        5,
+        "no sea under the tile but sea within its widened box: the empty overlay tile without ENDS",
+    ),
 ];
 
 const fn v(name: &'static str, key: &'static str, span: u64, why: &'static str) -> Vector {

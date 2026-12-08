@@ -74,11 +74,13 @@ water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler waves FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
 water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
+water-tiler sea-ice-limits OUT FILE [--grid ROWSxCOLS]
 water-tiler glacier SHP DBF RGI_ID
 ```
 
 - `finish`: for every kind whose base level tiles are in `<dir>`, builds the levels above its base level, then `manifest.bin` (the core manifest format, tile id to the SHA-256 of its bytes) and `summary.json` (tiles and bytes per kind and level, the manifest hash).
 - `synth`: writes the base level tiles of the synthetic world for every kind, then runs `finish`. `--grid` cuts a smaller grid of the same layout.
+- `sea-ice-limits`: reads every base level tile of kind 5 under `OUT` and writes `FILE`, the two latitudes outside which sea ice can occur (below, ENDS), and prints them in degrees.
 - `upload`: uploads every tile the hub does not have, then the manifest. Reads `GX_HUB_URL` and `GX_API_KEY` from the environment only (see `.env.example`).
 
 Output layout: `<dir>/tiles/{kind name}/{level}/{row}/{col}.3gwc`, `<dir>/manifest.bin`, `<dir>/summary.json`. The output is the same on any thread count, and a run resumes: a tile on disk with the right hash is not rewritten.
@@ -292,6 +294,24 @@ water-tiler sample out geoid 37 -119
 
 `sh scripts/ci.sh` runs format, clippy, the zstd pin check, the WebAssembly builds, the module build, the Node determinism check, the core module determinism harness over `conformance/module`, `conformance/waves`, and `conformance/ice` (natively and under Node), the tests, and the dash check, and prints `ci: ok`.
 
+## The core library, version 3 sheet tiles, and ENDS
+
+All crates use `gx-core` and `gx-module-guest` at the core library's revision `962c1fa16792e0c9e037691008d0861b23483859` (the workspace `Cargo.toml`, the one the hub pins). The zstd crates stay locked as that checkout locks them (`scripts/ci.sh` checks).
+
+**Sixteen bit albedo.** The water module and the ice module write sheet tiles of version 3 (`matter-format.md` section 13.3, `sheet::encode_v3`): albedo is three `u16` per vertex, `value / 65535`, computed as before and rounded to the nearest step (`water_module::optics::albedo16`). The sea sends back between a thousandth and a few hundredths of the light, which 8 bits held in two to eight steps. Clarity, roughness, and presence stay bytes. Empty tiles are unchanged (version 1) unless flagged ENDS.
+
+**ENDS** (`matter-format.md` sections 12.4 and 13.5, `client-compute.md` section 2.4): an empty tile flagged ENDS tells the client that every tile below the key is empty too, so it stops asking below it. A key gets ENDS only when every tile below it would be answered empty without ENDS (`water_module::ends`):
+
+- A key's widened box is the latitude and longitude box of its vertices `-1` to `65`: its square widened by one quad of its level on every side, all longitudes when it holds a pole. Latitude and longitude are monotone along a face's grid lines between grid vertices, so the box of the vertices holds the whole square and every vertex of every tile below.
+- The state of a place is the fine grid's state map, compiled into the water module and used by the waves and ice modules through it as a library (the same file). A coarse place (an ice sheet) is never all dry.
+- A key samples the fine pyramid on its own fine level, coarser than level 0, and a bilinear sample there reads cells up to two of that level's samples from the vertex. So the rules read the widened box grown by two samples of the key's fine level (`ends::reach_bounds`), on the coarsest level the map holds (a tile there is all dry only when every level 0 tile below it is). Reading level 0 tiles of the widened box alone would flag keys whose own border samples hold water.
+- **water**: ENDS when every level 0 fine tile under that box is all dry. `gx_sources` lists nothing for the key.
+- **waves**: the same rule (no sea, no waves), with the empty overlay tile of version 3 flagged ENDS. Beside it, a key whose own vertices (`0` to `64`, grown the same way) lie over all dry level 0 tiles only is the empty overlay tile and reads nothing, which is what makes every tile below an ENDS tile empty: the month's waves bleed over a coast by up to one coarse sample.
+- **ice**: ENDS when every level 0 fine tile under that box is all dry; or when every one is all dry or all ocean and the whole widened box lies strictly between the two sea ice limits. The limits are data: `water-tiler sea-ice-limits OUT FILE` reads a cut of kind 5 and writes the lowest absolute latitude, north and south, of a base level sample that is valid and whose fitted amount is above 0 at some time of the year (the ice module's presence rule), each moved one base level sample toward the equator; a hemisphere with no such sample gets a limit past its pole. The file (`3GSL`, version 1, 24 bytes: magic, version `u16`, `u16` 0, north and south as `f64` radians, little endian; `water_tiles::sea_ice_limits`) is compiled into the ice module (`crates/ice-module/data/sea-ice-limits.3gsl`).
+- Tests (`tests/ends.rs` of each module): for every key of levels 0 to 5 of faces 0 and 3 that gets ENDS, every descendant down to level 7 (all of a level when there are at most 64, otherwise 64 from a fixed generator and seed) compiles to an empty tile by the path without ENDS (`compile_plain`). On the fixture, 140 of the 384 level 3 keys get ENDS in each of the three modules. The fixture's sea ice reaches the equator, so its limits (`ice-module fixture-limits FILE`) leave no band and the ocean rule is tested with made-up limits.
+
+**Data files a real build needs.** Before building the modules for a real layer, replace both committed data files, which are the fixture's, from the real cut whose manifest the layers use: `crates/water-module/data/fine-state.3gwm` from the cut's `tiles/fine/state.3gwm` (water, waves, and ice), and `crates/ice-module/data/sea-ice-limits.3gsl` from `water-tiler sea-ice-limits OUT FILE` over the cut of kind 5 (ice). A new cut is a new module version.
+
 ## The water module
 
 `crates/water-module` builds `target/module/water.wasm` (`sh scripts/build-module.sh`, which prints its size and SHA-256): a module of ABI v2 (`client-compute.md` section 4.1) with no imports, for a sheet layer (`client-compute.md` section 2.2, `matter-format.md` section 13). `sh scripts/publish.sh MANIFEST_SHA256` uploads it and puts layer `water` with this config (hub address and keys from the environment only):
@@ -302,7 +322,7 @@ water-tiler sample out geoid 37 -119
  "inputs": [{"layer": "system", "frames": [4]}]}
 ```
 
-**The compiled state map.** The module carries the fine tiles' state map (`crates/water-module/data/fine-state.3gwm`, compiled in with `include_bytes!`), since `gx_sources` is passed no tiles and may list only ids the manifest lists (`client-compute.md` sections 4.1 and 5.2). The committed file is the fixture world's map on the real grids (`water-module fixture-state FILE` writes it; a test regenerates it and requires the same bytes). Before building the module for a real layer, copy `tiles/fine/state.3gwm` of the real cut over it; the map must be the one of the cut whose manifest the layer uses (`sourceManifest`). A new cut of the fine tiles is a new module version. `gx_sources` lists, over that map, only stored fine tiles, and coarse tiles only where they may be needed: a tile whose fine tiles are all dry (on levels 4 and up: built only from all dry tiles) lists nothing and is the empty sheet tile without reading anything; `gx_compile` reads the same map and is given no map tile.
+**The compiled state map.** The module carries the fine tiles' state map (`crates/water-module/data/fine-state.3gwm`, compiled in with `include_bytes!`), since `gx_sources` is passed no tiles and may list only ids the manifest lists (`client-compute.md` sections 4.1 and 5.2). The committed file is the fixture world's map on the real grids (`water-module fixture-state FILE` writes it; a test regenerates it and requires the same bytes). Before building the module for a real layer, copy `tiles/fine/state.3gwm` of the real cut over it; the map must be the one of the cut whose manifest the layer uses (`sourceManifest`). A new cut of the fine tiles is a new module version. `gx_sources` lists, over that map, only stored fine tiles, and coarse tiles only where they may be needed: a tile whose fine tiles are all dry (on levels 4 and up: built only from all dry tiles) lists nothing and is the empty sheet tile without reading anything (flagged ENDS when dry places lie all round it, above); `gx_compile` reads the same map and is given no map tile.
 
 The frame is `GX_FRAME_ID` (default 4). The module reads that frame's record from its one frames slot and fills the frame the record names. A surface key of that frame gets a sheet tile or the empty sheet tile; a surface key of another frame the empty sheet tile; a cell key the empty section; `registry` the empty registry; a frame key the empty record. An empty record, or a number of records other than one, is a module failure with the reason.
 
@@ -367,7 +387,7 @@ water-module conformance DIR
 water-module fixture-state FILE
 ```
 
-`sources` lists what `gx_sources` lists over the compiled map. `--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids) over the directory's own `tiles/fine/state.3gwm` instead of the compiled map, and says so in its output; the grids are that map's, the coarse grid 1/16 as fine. `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `fixture-state FILE` writes the fixture world's state map, the committed `data/fine-state.3gwm`. `conformance DIR` writes the vectors of `conformance/module` (14 cases listed in its `index.json`; the fixture's tides hold values only in K1 and M2 so the tiles compress); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+`sources` lists what `gx_sources` lists over the compiled map. `--tiles DIR` reads a directory `water-tiler` wrote (real cuts, or `synth` on small grids) over the directory's own `tiles/fine/state.3gwm` instead of the compiled map, and says so in its output; the grids are that map's, the coarse grid 1/16 as fine. `--fixture` uses the synthetic world on the real grids, made tile by tile in memory. `tide` prints the tide height in meters from the same terms a level 14 tile's stored vertex there carries. `fixture-state FILE` writes the fixture world's state map, the committed `data/fine-state.3gwm`. `conformance DIR` writes the vectors of `conformance/module` (17 cases listed in its `index.json`; the fixture's tides hold values only in K1 and M2 so the tiles compress); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## The waves module
 
@@ -375,8 +395,8 @@ water-module fixture-state FILE
 
 The month: the layer runs with `spanSeconds` 2,629,746 (a twelfth of a mean year) and `usesOrigin` false, so span 0 starts at the Unix epoch and the month of the year is `span_index mod 12`, 0 being January. One source manifest holds the twelve months' kinds and the module reads kind `16 + (span_index mod 12)`; twelve spans are one year for ever, with no index of epochs.
 
-- `gx_sources` for a surface key of the frame: the tiles of the month's kind that the key's vertices (0 to 64) need, at the level the water module's rule picks for a coarse kind (the coarsest level whose spacing is no larger than the tile's vertex spacing, never below level 6). Nothing else: agitation acts only where the sheet is, so the module reads no mask.
-- `gx_compile`: per vertex, the month's kind sampled bilinear over the valid samples around it (weights scaled to sum to 1). Coverage 255 where the sample is valid and 0 elsewhere. Agitation height: the root mean square height, significant height / 4, as the nearest code of section 12.3 (0 where not valid or below the smallest code). Agitation length: the deep water wave length `g T^2 / (2 pi)`, `T` the period and `g` 9.80665 m/s^2, as the nearest code (at least 1). Agitation direction: the horizontal vector `east`, `north` turned into frame axes with the local east and north of the vertex, each part times 127 rounded, zero where not valid. Albedo, roughness, and every parent value are 0: stored, not composited. A key with no valid vertex gets the empty overlay tile.
+- `gx_sources` for a surface key of the frame: the tiles of the month's kind that the key's vertices (0 to 64) need, at the level the water module's rule picks for a coarse kind (the coarsest level whose spacing is no larger than the tile's vertex spacing, never below level 6). Nothing for a key over dry places only by the compiled state map (above, ENDS): no sea, no waves.
+- `gx_compile`: per vertex, the month's kind sampled bilinear over the valid samples around it (weights scaled to sum to 1). Coverage 255 where the sample is valid and 0 elsewhere. Agitation height: the root mean square height, significant height / 4, as the nearest code of section 12.3 (0 where not valid or below the smallest code). Agitation length: the deep water wave length `g T^2 / (2 pi)`, `T` the period and `g` 9.80665 m/s^2, as the nearest code (at least 1). Agitation direction: the horizontal vector `east`, `north` turned into frame axes with the local east and north of the vertex, each part times 127 rounded, zero where not valid. Albedo, roughness, and every parent value are 0: stored, not composited. A key with no valid vertex gets the empty overlay tile; a key whose widened box lies over all dry places the empty overlay tile flagged ENDS (above).
 - A surface key of another frame gets the empty overlay tile, a cell key the empty section, `registry` the empty registry, a frame key the empty record. `inputs`: the frame record, as the water module.
 
 The layer config (`scripts/publish.sh waves SOURCE_MANIFEST_SHA256`):
@@ -395,7 +415,7 @@ waves-module bench RUNS SPAN KEY... (--fixture | --tiles DIR)
 waves-module conformance DIR
 ```
 
-`conformance DIR` writes the vectors of `conformance/waves` (a sea key in January and in August, a coast, a key over land only, a cell key, a frame key; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+`conformance DIR` writes the vectors of `conformance/waves` (a sea key in January and in August, a coast, a key over land only (flagged ENDS), a cell key, a frame key, a key flagged ENDS, a key below it, and an empty key near the sea without ENDS; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## The ice module
 
@@ -423,7 +443,7 @@ The layer goes after `water` in the space's layer order (put the water layer fir
 | roughness | 0.6 | estimate |
 | radiating temperature | 260 K | estimate |
 
-Every material value is a constant until measured ones are cut. A vertex with no ice takes the material of its nearest present vertex. A key with no present vertex in its grid or its border ring is the empty sheet tile; a key whose fine tiles are all dry reads nothing.
+Every material value is a constant until measured ones are cut. A vertex with no ice takes the material of its nearest present vertex. A key with no present vertex in its grid or its border ring is the empty sheet tile; a key whose fine tiles are all dry reads nothing; a key that gets ENDS (above) is the empty sheet tile flagged ENDS and reads nothing. `fixture-limits FILE` writes the fixture's sea ice limits, the committed `data/sea-ice-limits.3gsl` (a test requires the same bytes).
 
 The freeboard: floating ice stands above the water by about a tenth of its thickness (`F = 0.1`, ice of 917 kg/m^3 on sea water of 1025 kg/m^3 with a little snow). Where `g` is below 0 the sea ice top lies below the water's top and the sheet has no matter there (`matter-format.md` 13.1), so the ice comes and goes with the year without a new tile.
 
@@ -443,9 +463,10 @@ ice-module compile KEY --out FILE
 ice-module tile LAT_DEG LON_DEG LEVEL
 ice-module bench RUNS KEY...
 ice-module conformance DIR
+ice-module fixture-limits FILE
 ```
 
-Every command reads the water module's fixture tiles (land ice and floating ice laid over the fine world at 10.6 to 10.9 degrees north, 20.2 to 20.6 east, and the coarse world's made-up sea ice terms) over the compiled state map. `conformance DIR` writes the vectors of `conformance/ice` (inside land ice, across its edge, a floating front, sea with winter ice, sea with ice all year, sea without ice, all dry, a cell key, the registry, a frame key, another frame; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
+Every command reads the water module's fixture tiles (land ice and floating ice laid over the fine world at 10.6 to 10.9 degrees north, 20.2 to 20.6 east, and the coarse world's made-up sea ice terms) over the compiled state map. `conformance DIR` writes the vectors of `conformance/ice` (inside land ice, across its edge, a floating front, sea with winter ice, sea with ice all year, sea without ice, all dry (flagged ENDS), a cell key, the registry, a frame key, another frame, a key flagged ENDS, a key below it, and an empty key near the sea without ENDS; listed in its `index.json`); a test regenerates them and requires every file to match, and `scripts/ci.sh` runs them through the built module natively and under Node.
 
 ## Data, licences, credits
 

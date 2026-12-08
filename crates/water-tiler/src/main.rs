@@ -12,6 +12,7 @@
 //! water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler waves FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
+//! water-tiler sea-ice-limits OUT FILE [--grid ROWSxCOLS]
 //! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
 //! water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
 //! water-tiler lake-depth-index DIR OUT
@@ -74,6 +75,11 @@
 //! the base level tiles of kinds 16 to 27 the same way. `sample` prints every channel of a kind (by name) at one point
 //! (degrees) from the base level tiles in `OUT`, to check a cut.
 //!
+//! `sea-ice-limits` reads every base level tile of kind 5 in `OUT` and
+//! writes to `FILE` the two latitudes outside which sea ice can occur
+//! ([`water_tiles::sea_ice_limits`]), the file the ice module compiles in
+//! (its `data/sea-ice-limits.3gsl`), and prints them in degrees.
+//!
 //! `finish` builds, for every kind whose base level tiles are in `<dir>`,
 //! the levels above its base level, then `manifest.bin` and
 //! `summary.json`. `synth` writes the base level tiles of the synthetic
@@ -97,6 +103,7 @@ use water_tiler::synth::{synth, synth_fine};
 use water_tiler::upload::{upload, Hub};
 use water_tiler::{geoid, land_water, optics, sea_surface, tides};
 use water_tiles::coarse::{CONSTITUENTS, GEOID, SEA_SURFACE, TIDES, WATER_OPTICS};
+use water_tiles::sea_ice_limits::SeaIceLimits;
 use water_tiles::Grid;
 use water_tiles::Kind;
 
@@ -111,6 +118,7 @@ const USAGE: &str = "usage:
   water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler waves FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
+  water-tiler sea-ice-limits OUT FILE [--grid ROWSxCOLS]
   water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
   water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
   water-tiler lake-depth-index DIR OUT
@@ -166,6 +174,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("sea-ice") => sea_ice_command(&args[1..]),
         Some("waves") => waves_command(&args[1..]),
         Some("sample") => sample_command(&args[1..]),
+        Some("sea-ice-limits") => sea_ice_limits_command(&args[1..]),
         Some("ice-sample") => ice_sample(&args[1..]),
         Some("glacier") => glacier(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
@@ -378,6 +387,26 @@ fn sample_command(args: &[String]) -> Result<(), String> {
             );
         }
     }
+    Ok(())
+}
+
+/// `sea-ice-limits OUT FILE`: see the crate documentation.
+fn sea_ice_limits_command(args: &[String]) -> Result<(), String> {
+    let (positional, grid, _) = parse_many(args)?;
+    let [out, file] = &positional[..] else {
+        return Err(USAGE.into());
+    };
+    let limits = SeaIceLimits::from_tiles(&grid, |k| {
+        water_tiler::pyramid::read_tile(out, k)
+            .map(|(t, _)| t)
+            .map_err(|e| e.to_string())
+    })?;
+    std::fs::write(file, limits.encode()).map_err(|e| format!("{}: {e}", file.display()))?;
+    println!(
+        "sea-ice-limits: north {} degrees, south {} degrees",
+        limits.north.to_degrees(),
+        limits.south.to_degrees()
+    );
     Ok(())
 }
 

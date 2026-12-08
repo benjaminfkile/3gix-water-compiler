@@ -22,13 +22,17 @@ const USAGE: &str = "usage:
   ice-module tile LAT_DEG LON_DEG LEVEL
   ice-module bench RUNS KEY...
   ice-module conformance DIR
+  ice-module fixture-limits FILE
 
 Every command reads the synthetic fixture tiles of the water module on the
 real grids over the compiled state map, with the system module's record of
 frame 4 as the frame record. bench times what gx_compile does for each key
 (decode the tile bytes, compile, encode), RUNS times, and prints the
 median, minimum, and maximum in milliseconds; the tiles are made once,
-before timing.";
+before timing.
+
+fixture-limits writes the sea ice limits of the water module's fixture
+tiles of kind 5 on the real grid, the committed data/sea-ice-limits.3gsl.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,6 +74,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             };
             match gx_core::sheet::decode(&sk, &bytes).map_err(|e| e.to_string())? {
+                Sheet::Empty(_) if gx_core::sheet::ends(&bytes) => {
+                    println!("{key}: the empty sheet tile, flagged ENDS")
+                }
                 Sheet::Empty(_) => println!("{key}: the empty sheet tile"),
                 Sheet::Tile(t) => {
                     let present = t.presence.iter().filter(|&&p| p > 0).count();
@@ -112,6 +119,11 @@ fn run(args: &[String]) -> Result<(), String> {
         "conformance" => {
             let dir = PathBuf::from(args.get(1).ok_or(USAGE)?);
             conformance::write(&dir)
+        }
+        "fixture-limits" => {
+            let out = args.get(1).ok_or(USAGE)?;
+            let l = ice_module::conformance::fixture_limits()?;
+            std::fs::write(out, l.encode()).map_err(|e| format!("{out}: {e}"))
         }
         _ => Err(USAGE.to_string()),
     }

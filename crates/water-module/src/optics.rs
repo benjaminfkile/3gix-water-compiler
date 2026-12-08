@@ -69,6 +69,13 @@ pub fn byte(value: f64) -> u8 {
     (value * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8
 }
 
+/// `value` in 0 to 1 as a stored 16 bit albedo value (`matter-format.md`
+/// section 13.3, sheet tiles of version 3): `round(value * 65535)`, half
+/// up, clamped to 0 to 65535.
+pub fn albedo16(value: f64) -> u16 {
+    (value * 65535.0 + 0.5).floor().clamp(0.0, 65535.0) as u16
+}
+
 /// Albedo per band from the remote sensing reflectances (per steradian).
 pub fn ocean_albedo(rrs: [f64; 3]) -> [f64; 3] {
     rrs.map(|r| (core::f64::consts::PI * r).clamp(0.0, 1.0))

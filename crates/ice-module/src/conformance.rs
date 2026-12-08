@@ -46,7 +46,7 @@ pub struct Vector {
 }
 
 /// The vectors.
-pub const VECTORS: [Vector; 11] = [
+pub const VECTORS: [Vector; 14] = [
     v(
         "01-ice-sheet",
         "s-4-0-12-2811-2460",
@@ -80,7 +80,7 @@ pub const VECTORS: [Vector; 11] = [
     v(
         "07-dry",
         "s-4-3-8-128-201",
-        "all dry fine tiles: the empty sheet tile, no sources",
+        "all dry fine tiles all round: the empty sheet tile flagged ENDS, no sources",
     ),
     v("08-cell", "4-3-4-4-4", "a cell key: the empty section"),
     v("09-registry", "registry", "the empty registry"),
@@ -89,6 +89,21 @@ pub const VECTORS: [Vector; 11] = [
         "11-other-frame",
         "s-5-0-2-1-1",
         "a surface key of another frame: the empty sheet tile",
+    ),
+    v(
+        "12-ends",
+        "s-4-3-3-1-1",
+        "dry land all round: the empty sheet tile flagged ENDS, no sources",
+    ),
+    v(
+        "13-below-ends",
+        "s-4-3-6-9-10",
+        "a key below 12-ends: also the empty sheet tile flagged ENDS",
+    ),
+    v(
+        "14-empty-near-sea",
+        "s-4-3-5-0-8",
+        "no ice in the tile but sea outside the sea ice limits within its widened box: the empty sheet tile without ENDS",
     ),
 ];
 
@@ -207,4 +222,15 @@ pub fn write(dir: &Path) -> Result<(), String> {
         std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     Ok(())
+}
+
+/// The sea ice limits of the fixture: those of the water module's fixture
+/// tiles of kind 5 on the real coarse grid
+/// ([`water_tiles::sea_ice_limits::SeaIceLimits::from_tiles`]), the
+/// committed `data/sea-ice-limits.3gsl`.
+pub fn fixture_limits() -> Result<water_tiles::sea_ice_limits::SeaIceLimits, String> {
+    water_tiles::sea_ice_limits::SeaIceLimits::from_tiles(
+        &water_module::sheet::Grids::REAL.coarse,
+        |k| Ok(fixture::coarse_tile(k)),
+    )
 }

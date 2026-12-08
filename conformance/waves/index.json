@@ -32,9 +32,9 @@
       "origin_utc_ms": 0,
       "span_index": 5,
       "span_seconds": 2629746,
-      "sha256": "60b504a4a366421e6d42015d2ea87d6688c70be6e832f98f30be0e437910603d",
-      "sources": ["0x1506000001000003"],
-      "why": "land only: the empty overlay tile"
+      "sha256": "e0ee414ed174f308360911724b70db39fbad5f62e1111fa8350817b8ef553338",
+      "sources": [],
+      "why": "land only, all round: the empty overlay tile flagged ENDS"
     },
     "05-cell": {
       "key": "4-3-4-4-4",
@@ -53,6 +53,33 @@
       "sha256": "13e15669638bbc3b6439b2751940d73b0f666d0788b06888cd8211886b182f4b",
       "sources": [],
       "why": "a frame key: the empty record"
+    },
+    "07-ends": {
+      "key": "s-4-3-3-1-1",
+      "origin_utc_ms": 0,
+      "span_index": 5,
+      "span_seconds": 2629746,
+      "sha256": "11f1baf1698e8aa71773c4670e758b806f2ddaccbd0beae81e0f49760e05a018",
+      "sources": [],
+      "why": "dry land all round: the empty overlay tile flagged ENDS, no sources"
+    },
+    "08-below-ends": {
+      "key": "s-4-3-6-9-10",
+      "origin_utc_ms": 0,
+      "span_index": 5,
+      "span_seconds": 2629746,
+      "sha256": "1cea76e602e7f83b54d01533f9b16d802766eb25288ef9a00dcf790c1d3b048c",
+      "sources": [],
+      "why": "a key below 07-ends: also the empty overlay tile flagged ENDS"
+    },
+    "09-empty-near-sea": {
+      "key": "s-4-3-5-0-8",
+      "origin_utc_ms": 0,
+      "span_index": 5,
+      "span_seconds": 2629746,
+      "sha256": "0f38425f6854a76ed5647a7892c06fbd78fe925974ce2959afce49a224b98016",
+      "sources": ["0x1506000001000000"],
+      "why": "no sea under the tile but sea within its widened box: the empty overlay tile without ENDS"
     }
   }
 }

@@ -70,7 +70,12 @@ fn sweep_lists_stored_tiles_and_compiles_from_them() {
             let k = key_at(FRAME_ID, radians(lat), radians(lon), level);
             let (ids, out) = check(&ChunkKey::Surface(k));
             if ids.is_empty() {
-                assert_eq!(out, encode_empty(&k), "{k:?}");
+                let want = if water_module::ends::dry_ends(states::compiled(), &k) {
+                    gx_core::sheet::encode_empty_ends(&k)
+                } else {
+                    encode_empty(&k)
+                };
+                assert_eq!(out, want, "{k:?}");
                 empty += 1;
             }
         }
@@ -88,6 +93,7 @@ fn a_dry_tile_lists_nothing_and_is_empty() {
         panic!("a surface key")
     };
     let s: SurfaceKey = s;
-    assert_eq!(out, encode_empty(&s));
+    // Dry land all round: flagged ENDS.
+    assert_eq!(out, gx_core::sheet::encode_empty_ends(&s));
     assert!(v.tiles().unwrap().len() <= 8);
 }

@@ -3,35 +3,35 @@
     "01-ice-sheet": {
       "key": "s-4-0-12-2811-2460",
       "origin_utc_ms": 0,
-      "sha256": "9d09d62daa2604ed43f09ab982a3c9ab40ce767b3e178990f1663bf6b536ba70",
+      "sha256": "9d2de5060245a0773b16b8168e7a25b13cd907dd5a1ffa08316247643fb10920",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013c000321", "0x800000013d000321", "0x800100009e000190"],
       "why": "inside land ice: its top, no rhythms"
     },
     "02-ice-edge": {
       "key": "s-4-0-12-2811-2454",
       "origin_utc_ms": 0,
-      "sha256": "3f9936074a39eaff10ff6682ec586d1297e65fc615bb8fb27cef34994fcd00f0",
+      "sha256": "e92f035c6da960c5fd91408dd6c0c5b4aa426c59de0c29462c83da5bcbc9fe2b",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013d000321", "0x800100009e000190"],
       "why": "across the edge of land ice on land"
     },
     "03-floating-front": {
       "key": "s-4-0-12-2801-2459",
       "origin_utc_ms": 0,
-      "sha256": "70d799b2c12a1bd41f9706f83a0f39a369aede92d1431cdc76f8b26c99fd9b85",
+      "sha256": "550450e7cf2fb8d1f4e1fb0edc174744746ff1707272ea0323b6f3562c132c27",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013c000320", "0x800000013d000320", "0x800100009e000190"],
       "why": "the front of floating ice on the sea: the ice's top with the tide's terms"
     },
     "04-winter-sea-ice": {
       "key": "s-4-0-8-61-237",
       "origin_utc_ms": 0,
-      "sha256": "da17d1080636ee11503e4b3d8cbc1a846ecb112e2dea3b48cf073dfe23714430",
+      "sha256": "8dccdff304527618ce21c3cb9fcc9c26afcf890d18fe61367b3d37bc8dedf788",
       "sources": ["0x020200000d000026", "0x0304000003000009", "0x0505000001000004", "0x800400000d000026", "0x8005000006000013"],
       "why": "open sea with ice in winter only: the yearly terms on SA and SSA"
     },
     "05-all-year-sea-ice": {
       "key": "s-4-0-8-122-111",
       "origin_utc_ms": 0,
-      "sha256": "caa4c8e7be83bff2d0fbd46ddbe90c565864c55cdea736180be343e0366a1561",
+      "sha256": "a6a938f01760725c2dcd454f9ce9b8de1c5b068df8a9cee0f50401941150ab20",
       "sources": ["0x020200001800002c", "0x030400000600000b", "0x0505000003000005", "0x800400001800002c", "0x800500000c000016"],
       "why": "open sea with ice all year"
     },
@@ -45,9 +45,9 @@
     "07-dry": {
       "key": "s-4-3-8-128-201",
       "origin_utc_ms": 0,
-      "sha256": "dcbff53ace4789903cc7906822d2d7173b65f10460b6d0730698df181ace264c",
+      "sha256": "9d73cb28deac76b2de25b2c9914eedf3364884c33562bb9f7ec61d676aed887c",
       "sources": [],
-      "why": "all dry fine tiles: the empty sheet tile, no sources"
+      "why": "all dry fine tiles all round: the empty sheet tile flagged ENDS, no sources"
     },
     "08-cell": {
       "key": "4-3-4-4-4",
@@ -76,6 +76,27 @@
       "sha256": "b3f837ec45bb165222648a994f1fc4e784430af7088f73c1334d1cc4e1f4c548",
       "sources": [],
       "why": "a surface key of another frame: the empty sheet tile"
+    },
+    "12-ends": {
+      "key": "s-4-3-3-1-1",
+      "origin_utc_ms": 0,
+      "sha256": "350d60a993824507d981e9c806c750e55cb58ba9438c9d45910edeab181b37e3",
+      "sources": [],
+      "why": "dry land all round: the empty sheet tile flagged ENDS, no sources"
+    },
+    "13-below-ends": {
+      "key": "s-4-3-6-9-10",
+      "origin_utc_ms": 0,
+      "sha256": "6c4c745e9e76877d07160cfc26337285f30de8b64b980be9c4047e5f73b514c4",
+      "sources": [],
+      "why": "a key below 12-ends: also the empty sheet tile flagged ENDS"
+    },
+    "14-empty-near-sea": {
+      "key": "s-4-3-5-0-8",
+      "origin_utc_ms": 0,
+      "sha256": "6c5649228a1a6458e11dcdf8ff59bf81ea33f23f2792e92714d4499b286d15cc",
+      "sources": ["0x020300000d000005", "0x0204000006000002", "0x0306000001000000", "0x0307000000000000", "0x0505000003000001", "0x0506000001000000", "0x0507000000000000", "0x8007000003000001", "0x8008000001000000"],
+      "why": "no ice in the tile but sea outside the sea ice limits within its widened box: the empty sheet tile without ENDS"
     }
   }
 }

@@ -160,7 +160,15 @@ pub fn describe(store: &Store, key: &ChunkKey) -> Result<String, String> {
     };
     let sheet = gx_core::sheet::decode(s, &bytes).map_err(|e| e.to_string())?;
     let Sheet::Tile(t) = sheet else {
-        return Ok(format!("{key}: empty sheet tile ({} bytes)", bytes.len()));
+        let ends = if gx_core::sheet::ends(&bytes) {
+            ", flagged ENDS"
+        } else {
+            ""
+        };
+        return Ok(format!(
+            "{key}: empty sheet tile ({} bytes){ends}",
+            bytes.len()
+        ));
     };
     let present = t.presence.iter().filter(|&&p| p >= 128).count();
     let (lo, hi) = t

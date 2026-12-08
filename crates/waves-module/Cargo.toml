@@ -21,5 +21,8 @@ gx-core = { workspace = true }
 gx-module-guest = { workspace = true }
 water-tiles = { path = "../water-tiles" }
 surface-geo = { path = "../surface-geo" }
+# The ENDS rule and the compiled state map shared with the water module,
+# without its exports.
+water-module = { path = "../water-module", default-features = false }
 
 
