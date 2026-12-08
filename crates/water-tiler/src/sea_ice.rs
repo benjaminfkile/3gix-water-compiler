@@ -14,7 +14,8 @@
 //! `value * 0.01`, 255 where there is no value (its `scale_factor` and
 //! `_FillValue`, where present, must be 0.01 and 255; a value above 100 is
 //! taken as no value too); in group `cdr_supplementary`,
-//! `surface_type_mask` `(y, x)` ([`mask`]).
+//! `surface_type_mask` `(time, y, x)` in the real files, of which the last
+//! month's is used, or `(y, x)` ([`mask`]).
 //!
 //! # The signed amount
 //!
@@ -453,14 +454,24 @@ pub fn read(path: &Path, layout: Layout) -> Result<SeaIceGrid, SourceError> {
     let m = group
         .dataset(SURFACE_TYPE)
         .map_err(|e| SourceError(format!("{what}: {SURFACE_TYPE}: {e}")))?;
-    if m.shape() != [rows, cols] {
+    // The real files carry one mask a month (the hole around the pole
+    // shrank as instruments changed); a file may also carry one mask. With
+    // one a month the last is used: the smallest hole, so every cell that
+    // was ever seen is averaged over the months it was seen.
+    let shape = m.shape();
+    let mask: Vec<u8> = if shape == [rows, cols] {
+        m.read_raw::<u8>()?
+    } else if shape == [days.len(), rows, cols] && !days.is_empty() {
+        let t = days.len() - 1;
+        let a = m.read_slice::<u8, _, ndarray::Ix3>((t..t + 1, .., ..))?;
+        a.as_standard_layout().iter().copied().collect()
+    } else {
         return Err(SourceError(format!(
-            "{what}: {SURFACE_TYPE}: shape {:?}, expected {:?}",
-            m.shape(),
+            "{what}: {SURFACE_TYPE}: shape {shape:?}, expected {:?} or one a month",
             [rows, cols]
         )));
-    }
-    let mut sums = MonthSums::new(m.read_raw::<u8>()?);
+    };
+    let mut sums = MonthSums::new(mask);
     for (t, &d) in days.iter().enumerate() {
         if !d.is_finite() {
             return Err(SourceError(format!("{what}: time {t} is not a number")));
