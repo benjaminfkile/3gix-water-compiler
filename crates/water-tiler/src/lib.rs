@@ -18,11 +18,14 @@
 //! - [`land_water`]: the fine tiles cut from the raw GLO-30 tiles band by
 //!   band: where water is on land and how high it stands (W2a brief item
 //!   4).
+//! - [`lake_depth`]: the GLOBathy index and the depth of lake and river
+//!   samples in the band cut (W2b brief items 2 and 3).
 //! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
 
 pub mod geoid;
+pub mod lake_depth;
 pub mod land_water;
 pub mod optics;
 pub mod probe;

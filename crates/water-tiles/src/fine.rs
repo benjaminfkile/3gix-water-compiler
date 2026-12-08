@@ -42,9 +42,12 @@
 //!
 //! Sample `(r, c)` of level `k > 0` is built from its four samples of level
 //! `k - 1` ([`crate::grid`], values) by [`coarsen_samples`]: fraction is the
-//! rounded mean of the four fractions; surface and depth are the
-//! fraction-weighted means of the four whose class is not ocean (0 when
-//! there are none); class is the class with the largest summed fraction,
+//! rounded mean of the four fractions; surface is the fraction-weighted
+//! mean of the four whose class is not ocean (0 when there are none);
+//! depth is the fraction-weighted mean of the four whose class is not
+//! ocean and whose depth is known (not 0), 0 when there are none, and 1
+//! where that mean of known depths rounds to 0, so a known depth never
+//! turns into not known; class is the class with the largest summed fraction,
 //! ties to the lower number. Where the rounded fraction is 0, class,
 //! surface, and depth are 0 too. Integer arithmetic, rounding half away
 //! from zero.
@@ -372,7 +375,7 @@ pub fn coarsen_samples(four: [Stored; 4]) -> Stored {
         return Stored::default();
     }
     let mut by_class = [0u32; class::COUNT];
-    let (mut den, mut surf, mut depth) = (0i64, 0i64, 0i64);
+    let (mut den, mut surf, mut dden, mut depth) = (0i64, 0i64, 0i64, 0i64);
     for s in &four {
         if (s.class as usize) < class::COUNT {
             by_class[s.class as usize] += u32::from(s.fraction);
@@ -381,7 +384,10 @@ pub fn coarsen_samples(four: [Stored; 4]) -> Stored {
             let w = i64::from(s.fraction);
             den += w;
             surf += w * i64::from(s.surface);
-            depth += w * i64::from(s.depth);
+            if s.depth != 0 {
+                dden += w;
+                depth += w * i64::from(s.depth);
+            }
         }
     }
     let mut best = 0usize;
@@ -390,10 +396,16 @@ pub fn coarsen_samples(four: [Stored; 4]) -> Stored {
             best = k;
         }
     }
-    let (surface, depth) = if den == 0 {
-        (0, 0)
+    let surface = if den == 0 {
+        0
     } else {
-        (div_round(surf, den) as i32, div_round(depth, den) as u16)
+        div_round(surf, den) as i32
+    };
+    // Depth 0 is not known: a mean of known depths is at least 1.
+    let depth = if dden == 0 {
+        0
+    } else {
+        div_round(depth, dden).max(1) as u16
     };
     Stored {
         class: best as u8,
@@ -687,6 +699,38 @@ mod tests {
         assert_eq!(d, Stored::default());
         let z = coarsen_samples([Stored::default(); 4]);
         assert_eq!(z, Stored::default());
+        // A known depth beside unknown ones keeps its value.
+        let k = coarsen_samples([
+            s(2, 255, 5, 40),
+            s(2, 255, 5, 0),
+            s(3, 100, 5, 0),
+            s(0, 0, 0, 0),
+        ]);
+        assert_eq!(k.depth, 40);
+        // (255 * 30 + 100 * 10) / 355 = 24.37
+        let m = coarsen_samples([
+            s(2, 255, 5, 30),
+            s(3, 100, 5, 10),
+            s(2, 255, 5, 0),
+            s(1, 255, 0, 900),
+        ]);
+        assert_eq!(m.depth, 24);
+        // All unknown: 0.
+        let u = coarsen_samples([
+            s(2, 255, 5, 0),
+            s(3, 255, 5, 0),
+            s(0, 0, 0, 0),
+            s(0, 0, 0, 0),
+        ]);
+        assert_eq!(u.depth, 0);
+        // The least known depth stays known.
+        let one = coarsen_samples([
+            s(2, 255, 5, 1),
+            s(2, 255, 5, 0),
+            s(0, 0, 0, 0),
+            s(0, 0, 0, 0),
+        ]);
+        assert_eq!(one.depth, 1);
     }
 
     /// A level 0 tile at (300, 700): columns below 400 lake at 312.5 m,
