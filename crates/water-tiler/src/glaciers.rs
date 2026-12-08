@@ -3,7 +3,7 @@
 //! brief items 1 to 3; `plan.md`, sources (glacier outlines measured,
 //! glacier thickness estimated by this compiler) and decision 2 of the
 //! licence decisions (the thickness is estimated here, by a published
-//! relation, from the outlines and the surface slope).
+//! relation; since W3b2 brief item 1, from each outline's area).
 //!
 //! # The files
 //!
@@ -45,16 +45,20 @@
 //!
 //! # Thickness (estimated)
 //!
-//! [`Estimate`]: the mean thickness from the mean surface slope and the
-//! height range by the relation of Haeberli and Hoelzle (1995, Annals of
-//! Glaciology 21, 206 to 212), which takes ice to flow as a perfectly
-//! plastic body. The basal shear stress is `tau = 0.005 + 1.598 dH -
-//! 0.435 dH^2` bar, `dH` the height range in km, 1.5 bar for `dH > 1.6`,
-//! never below 0.005 bar ([`basal_stress`]); the thickness along the central
-//! line `h_f = tau / (f rho g sin(slope))`, `f = 0.8`, `rho = 900 kg/m^3`,
-//! `g = 9.81 m/s^2`, the slope at least 1 degree; the mean thickness
-//! `h_mean = (pi / 4) h_f`. It is a rule of thumb, tens of percent off for
-//! single glaciers.
+//! [`Estimate`]: the mean thickness from the area alone, by volume and area
+//! scaling (Bahr, Meier and Peckham 1997, Journal of Geophysical Research
+//! 102(B9), 20355 to 20362, with the constants of glaciers): the volume
+//! `V = 0.034 A^1.375` with `V` in km3 and `A` the glacier's `area_km2` in
+//! km2, so the mean thickness `h_mean = 34 A^0.375` meters. The largest
+//! glacier of the Alps (`RGI2000-v7.0-G-11-02596`, 81.78 km2) gets 177 m,
+//! where its measured volume of about 15 km3 means about 180 m. It is a
+//! scaling law for whole glaciers: right in the mean over many, tens of
+//! percent off for any one glacier, and it knows nothing of ice caps,
+//! which follow another law. A glacier with no area gets 0, so its samples
+//! take [`MIN_THICKNESS`]. The power is `exp(0.375 ln A)`: the logarithm
+//! by [`ln`] (halvings or doublings to a ratio near 1, then the series of
+//! the projection, [`crate::ice_sheet::ln_near_one`]) and the core
+//! library's deterministic `exp`.
 //!
 //! Within the glacier the thickness follows the distance to its edge: `d`
 //! the distance in meters from a sample to the nearest sample outside the
@@ -68,7 +72,7 @@
 //! `dx = dy cos(latitude of the box's middle)` wide.
 //!
 //! Arithmetic is `+`, `-`, `*`, `/`, `sqrt`, `floor`, and the core
-//! library's deterministic `sin` and `cos`, and every sum runs in a fixed
+//! library's deterministic `cos` and `exp`, and every sum runs in a fixed
 //! order, so a glacier's raster is the same bytes on every machine and
 //! whichever band or thread computes it.
 //!
@@ -88,34 +92,28 @@
 
 use std::cmp::Ordering;
 use std::f64::consts::PI;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gx_core::detmath;
+use gx_core::sha256::{Sha256, DIGEST_LEN};
+use water_tiles::fine::DEPTH_STEP;
 use water_tiles::Grid;
 
+use crate::ice_sheet::ln_near_one;
 use crate::source::SourceError;
 
 /// The radius of the sphere on which a sample's size is measured, meters.
 pub const EARTH_RADIUS: f64 = 6_371_008.8;
 
-/// The shape factor `f` of the estimate.
-pub const SHAPE_FACTOR: f64 = 0.8;
+/// The factor of the mean thickness, meters: `h_mean = 34 A^0.375` with
+/// `A` in km2 (the volume factor 0.034 km3 over km2, in meters).
+pub const THICKNESS_FACTOR: f64 = 34.0;
 
-/// The density of ice in the estimate, kg/m^3.
-pub const ICE_DENSITY: f64 = 900.0;
-
-/// The acceleration of gravity in the estimate, m/s^2.
-pub const GRAVITY: f64 = 9.81;
-
-/// Pascals in one bar.
-pub const BAR: f64 = 100_000.0;
+/// The power of the area in the mean thickness: the volume's 1.375 less 1.
+pub const AREA_POWER: f64 = 0.375;
 
 /// The thinnest ice anywhere inside a glacier, meters.
 pub const MIN_THICKNESS: f64 = 0.1;
-
-/// The smallest slope the estimate uses, radians (1 degree): flat ice caps
-/// would otherwise be infinitely thick.
-pub const MIN_SLOPE: f64 = PI / 180.0;
 
 /// One glacier of the inventory. Attributes are in SI units; the outline
 /// keeps the file's degrees, used as stored.
@@ -125,12 +123,6 @@ pub struct Glacier {
     pub id: String,
     /// Area, square meters (`area_km2`).
     pub area: f64,
-    /// The lowest surface height, meters (`zmin_m`).
-    pub zmin: f64,
-    /// The highest surface height, meters (`zmax_m`).
-    pub zmax: f64,
-    /// The mean surface slope, radians (`slope_deg`).
-    pub slope: f64,
     /// The bounding box of the shape record, degrees: west, south, east,
     /// north.
     pub bbox: [f64; 4],
@@ -233,9 +225,8 @@ fn polygon(rec: &[u8]) -> Option<Outline> {
     Some((bbox, rings))
 }
 
-/// The attributes of one `.dbf` record: id, area (m2), zmin and zmax (m),
-/// slope (radians).
-pub type Attributes = (String, f64, f64, f64, f64);
+/// The attributes of one `.dbf` record: id and area (m2).
+pub type Attributes = (String, f64);
 
 /// The records of a `.dbf` file: the fields the reader uses (module
 /// documentation), converted to SI units.
@@ -270,12 +261,7 @@ pub fn parse_dbf(path: &Path, b: &[u8]) -> Result<Vec<Attributes>, SourceError> 
             .ok_or_else(|| err(path, format!("no field {n}")))
     };
     let id = find("rgi_id")?;
-    let nums = [
-        find("area_km2")?,
-        find("zmin_m")?,
-        find("zmax_m")?,
-        find("slope_deg")?,
-    ];
+    let area = find("area_km2")?;
     if header + count * reclen > b.len() || off > reclen {
         return Err(err(path, "records truncated"));
     }
@@ -283,24 +269,18 @@ pub fn parse_dbf(path: &Path, b: &[u8]) -> Result<Vec<Attributes>, SourceError> 
     for i in 0..count {
         let r = &b[header + i * reclen..header + (i + 1) * reclen];
         let text = |(o, l): (usize, usize)| String::from_utf8_lossy(&r[o..o + l]).trim().to_owned();
-        let mut v = [0.0; 4];
-        for (k, f) in nums.iter().enumerate() {
-            let t = text(*f);
-            v[k] = t
-                .parse::<f64>()
-                .ok()
-                .filter(|x| x.is_finite())
-                .ok_or_else(|| {
-                    err(
-                        path,
-                        format!(
-                            "record {i}: field {} is not a number: {t:?}",
-                            ["area_km2", "zmin_m", "zmax_m", "slope_deg"][k]
-                        ),
-                    )
-                })?;
-        }
-        out.push((text(id), v[0] * 1e6, v[1], v[2], v[3] * (PI / 180.0)));
+        let t = text(area);
+        let v = t
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| {
+                err(
+                    path,
+                    format!("record {i}: field area_km2 is not a number: {t:?}"),
+                )
+            })?;
+        out.push((text(id), v * 1e6));
     }
     Ok(out)
 }
@@ -325,13 +305,10 @@ pub fn read_region(shp: &Path, dbf: &Path) -> Result<Vec<Glacier>, SourceError> 
     Ok(shapes
         .into_iter()
         .zip(attrs)
-        .filter_map(|(s, (id, area, zmin, zmax, slope))| {
+        .filter_map(|(s, (id, area))| {
             s.map(|(bbox, rings)| Glacier {
                 id,
                 area,
-                zmin,
-                zmax,
-                slope,
                 bbox,
                 rings,
             })
@@ -339,44 +316,49 @@ pub fn read_region(shp: &Path, dbf: &Path) -> Result<Vec<Glacier>, SourceError> 
         .collect())
 }
 
-/// The basal shear stress of the estimate, pascals, for a height range of
-/// `dh` kilometers (module documentation, thickness).
-pub fn basal_stress(dh: f64) -> f64 {
-    let bar = if dh > 1.6 {
-        1.5
-    } else {
-        0.005 + 1.598 * dh - 0.435 * dh * dh
-    };
-    bar.max(0.005) * BAR
+/// `ln x` for `x > 0`, deterministic: `x` brought to a ratio `r` between
+/// 0.75 and 1.5 by `k` exact halvings or doublings, then
+/// `k ln 2 + ln r` with [`crate::ice_sheet::ln_near_one`]. Not finite or
+/// not positive `x` gives NaN.
+pub fn ln(x: f64) -> f64 {
+    if !(x.is_finite() && x > 0.0) {
+        return f64::NAN;
+    }
+    let (mut r, mut k) = (x, 0i32);
+    while r > 1.5 {
+        r *= 0.5;
+        k += 1;
+    }
+    while r < 0.75 {
+        r *= 2.0;
+        k -= 1;
+    }
+    f64::from(k) * std::f64::consts::LN_2 + ln_near_one(r)
 }
 
 /// The estimate of one glacier's thickness (module documentation).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Estimate {
-    /// Basal shear stress, pascals.
-    pub tau: f64,
-    /// Thickness along the central line, meters.
-    pub h_f: f64,
     /// Mean thickness, meters.
     pub h_mean: f64,
 }
 
 impl Estimate {
-    /// The estimate from a height range (`zmax - zmin`, meters) and a mean
-    /// surface slope (radians).
-    pub fn new(zmin: f64, zmax: f64, slope: f64) -> Estimate {
-        let tau = basal_stress((zmax - zmin) / 1000.0);
-        let h_f = tau / (SHAPE_FACTOR * ICE_DENSITY * GRAVITY * detmath::sin(slope.max(MIN_SLOPE)));
-        Estimate {
-            tau,
-            h_f,
-            h_mean: PI / 4.0 * h_f,
-        }
+    /// The estimate for an area of `area` square meters: `34 A^0.375`
+    /// meters, `A` in km2; 0 for an area that is not positive.
+    pub fn new(area: f64) -> Estimate {
+        let a = area / 1e6;
+        let h_mean = if a > 0.0 && a.is_finite() {
+            THICKNESS_FACTOR * detmath::exp(AREA_POWER * ln(a))
+        } else {
+            0.0
+        };
+        Estimate { h_mean }
     }
 
     /// The estimate of `g`.
     pub fn of(g: &Glacier) -> Estimate {
-        Estimate::new(g.zmin, g.zmax, g.slope)
+        Estimate::new(g.area)
     }
 }
 
@@ -679,4 +661,154 @@ pub fn rasterize(g: &Glacier, grid: &Grid) -> Result<GlacierRaster, SourceError>
         estimate,
         largest_distance: largest,
     })
+}
+
+/// The region pairs of one directory (`land-water-band --glaciers DIR`,
+/// W3b2 brief item 2): every `*.shp` with the `.dbf` of the same name, in
+/// the order of the `.shp` file names.
+#[derive(Clone, Debug)]
+pub struct GlacierDir {
+    /// The pairs, `(shp, dbf)`, by `.shp` file name.
+    pub pairs: Vec<(PathBuf, PathBuf)>,
+}
+
+impl GlacierDir {
+    /// Lists the pairs of `dir`: an error when it holds no `.shp` file or a
+    /// `.shp` has no `.dbf` of the same name.
+    pub fn open(dir: &Path) -> Result<GlacierDir, SourceError> {
+        let mut shps: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| err(dir, e))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "shp"))
+            .collect();
+        shps.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        if shps.is_empty() {
+            return Err(err(dir, "no .shp files"));
+        }
+        let mut pairs = Vec::with_capacity(shps.len());
+        for shp in shps {
+            let dbf = shp.with_extension("dbf");
+            if !dbf.is_file() {
+                return Err(err(&shp, format!("no {}", dbf.display())));
+            }
+            pairs.push((shp, dbf));
+        }
+        Ok(GlacierDir { pairs })
+    }
+
+    /// One SHA-256 over the files of the pairs, sorted by file name: for
+    /// each, its name in UTF-8, a 0 byte, its length (`u64` little
+    /// endian), and its bytes. This is the setting a band records.
+    pub fn sha256(&self) -> Result<[u8; DIGEST_LEN], SourceError> {
+        use std::io::Read;
+        let mut files: Vec<&PathBuf> = self.pairs.iter().flat_map(|(s, d)| [s, d]).collect();
+        files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 1 << 22];
+        for path in files {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut f = std::fs::File::open(path).map_err(|e| err(path, e))?;
+            let len = f.metadata().map_err(|e| err(path, e))?.len();
+            h.update(name.as_bytes());
+            h.update(&[0]);
+            h.update(&len.to_le_bytes());
+            let mut read = 0u64;
+            loop {
+                let n = f.read(&mut buf).map_err(|e| err(path, e))?;
+                if n == 0 {
+                    break;
+                }
+                read += n as u64;
+                h.update(&buf[..n]);
+            }
+            if read != len {
+                return Err(err(path, "changed while it was read"));
+            }
+        }
+        Ok(h.finish())
+    }
+
+    /// Reads every pair and keeps the glaciers whose bounding box reaches
+    /// latitudes `south` to `north` and longitudes `west` to `east`
+    /// (degrees, edges included), by region file name, then record. The
+    /// others are dropped as each region is read.
+    pub fn read_reaching(
+        &self,
+        south: f64,
+        north: f64,
+        west: f64,
+        east: f64,
+    ) -> Result<Vec<Glacier>, SourceError> {
+        let mut out = Vec::new();
+        for (shp, dbf) in &self.pairs {
+            out.extend(read_region(shp, dbf)?.into_iter().filter(|g| {
+                let [w, s, e, n] = g.bbox;
+                n >= south && s <= north && e >= west && w <= east
+            }));
+        }
+        Ok(out)
+    }
+}
+
+/// One glacier's raster as a band keeps it: the thickness in steps of
+/// [`DEPTH_STEP`] (rounded, at least 1) inside the glacier, 0 outside, over
+/// its window's rows that lie in the band (W3b2 brief item 2): 2 bytes a
+/// sample.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepthRaster {
+    /// The first row of level 0 kept.
+    pub row: u32,
+    /// The window's first column of level 0.
+    pub col: u32,
+    /// Rows kept.
+    pub rows: u32,
+    /// Columns of the window.
+    pub cols: u32,
+    /// Thickness in steps, row by row from the north, 0 outside.
+    pub depth: Vec<u16>,
+}
+
+impl DepthRaster {
+    /// The rows of `r` from level 0 row `from` up to (not including) `to`,
+    /// thickness in steps.
+    pub fn new(r: &GlacierRaster, from: u32, to: u32) -> DepthRaster {
+        let a = from.max(r.row);
+        let b = to.min(r.row + r.rows).max(a);
+        let cols = r.cols as usize;
+        let lo = (a - r.row) as usize * cols;
+        let hi = (b - r.row) as usize * cols;
+        let depth = r.thickness[lo..hi]
+            .iter()
+            .zip(&r.mask[lo..hi])
+            .map(|(&t, &m)| {
+                if m {
+                    (f64::from(t) / DEPTH_STEP)
+                        .round()
+                        .clamp(1.0, f64::from(u16::MAX)) as u16
+                } else {
+                    0
+                }
+            })
+            .collect();
+        DepthRaster {
+            row: a,
+            col: r.col,
+            rows: b - a,
+            cols: r.cols,
+            depth,
+        }
+    }
+
+    /// Whether the raster reaches level 0 rows `r0..r1` and columns
+    /// `c0..c1`.
+    pub fn reaches(&self, r0: u32, r1: u32, c0: u32, c1: u32) -> bool {
+        self.rows > 0
+            && self.row < r1
+            && self.row + self.rows > r0
+            && self.col < c1
+            && self.col + self.cols > c0
+    }
 }

@@ -8,7 +8,7 @@
 # (land-water-finish). The raw names and layout are the terrain compiler's
 # (its scripts/glo30.sh), so one download of a band serves both tilers.
 #
-#   sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
+#   sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
 #
 # <work dir> holds tileList.txt and one band of raw tiles at a time, in
 # <work dir>/band-<n>. <geoid cut dir> is a cut of coarse kind 1
@@ -20,15 +20,17 @@
 # --ice-south FILE and --ice-north FILE (the BedMachine Antarctica and
 # Greenland files) cut the ice sheets in; they are passed to every band and
 # to the finish, and a band done with another ice setting stops the run.
+# --glaciers DIR (the unzipped region pairs of the Randolph Glacier
+# Inventory 7.0) cuts the glaciers in, passed through the same way.
 # Rerun to resume: done bands are skipped, a band in progress downloads only
 # what is missing. Needs curl and the release build of water-tiler
 # (cargo build --release -p water-tiler).
 set -eu
 
-usage="usage: sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]"
+usage="usage: sh scripts/land-water.sh <work dir> <geoid cut dir> <out dir> [--keep-raw] [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]"
 [ $# -ge 3 ] || { echo "$usage" >&2; exit 2; }
 work=$1 geoid=$2 out=$3 keep=0 depth=
-# The ice options, passed through to every command (paths without spaces).
+# The ice and glacier options, passed through to every command (paths without spaces).
 ice=
 shift 3
 while [ $# -gt 0 ]; do
@@ -38,7 +40,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
             depth=$2
             shift ;;
-        --ice-south|--ice-north)
+        --ice-south|--ice-north|--glaciers)
             [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
             # Absolute, since the script changes directory; no spaces.
             ice="$ice $1 $(cd "$(dirname "$2")" && pwd)/$(basename "$2")"

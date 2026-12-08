@@ -11,17 +11,17 @@
 //! water-tiler optics DIR OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ...] [--threads N]
 //! water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
-//! water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
+//! water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
+//! water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
 //! water-tiler lake-depth-index DIR OUT
-//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
+//! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
 //! water-tiler ice-sample FILE (south|north) LAT LON
 //! water-tiler glacier SHP DBF RGI_ID
 //! ```
 //!
 //! `glacier` reads one region of the Randolph Glacier Inventory
 //! ([`water_tiler::glaciers`]) and prints one glacier's attributes, the
-//! estimate (`tau`, `h_f`, `h_mean`), its window on level 0 of the fine
+//! estimate (`h_mean`), its window on level 0 of the fine
 //! grid, the samples inside, `D`, and the largest thickness, to check
 //! against the real files.
 //!
@@ -45,7 +45,11 @@
 //! marks the inside of a sheet coarse, `land-water-finish` takes the level
 //! 4 samples of coarse places from them, and all three commands must be
 //! given the same files as the bands were cut with (an error, exit 2 for
-//! `land-water-done`, otherwise). `lake-depth-index` writes the index of the GLOBathy rasters
+//! `land-water-done`, otherwise). `--glaciers DIR` names a directory of
+//! the inventory's region pairs ([`water_tiler::glaciers::GlacierDir`]): a
+//! band cuts the glaciers into its level 0 tiles, and the three commands
+//! check it against the setting the bands recorded as they check the ice
+//! sheet files. `lake-depth-index` writes the index of the GLOBathy rasters
 //! under `DIR` to `OUT`, or lists every file whose header is not the
 //! layout and writes nothing.
 //! `land-water-finish` builds the fine levels 1 to 10 and the state map
@@ -81,6 +85,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use gx_core::sha256::to_hex;
+use water_tiler::glaciers::GlacierDir;
 use water_tiler::lake_depth::{self, LakeDepth};
 use water_tiler::land_water::IceFiles;
 use water_tiler::pyramid::{finish, Options, Report};
@@ -102,10 +107,10 @@ const USAGE: &str = "usage:
   water-tiler optics DIR OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sea-ice NORTH_FILE SOUTH_FILE OUT [--box ...] [--grid ROWSxCOLS] [--threads N]
   water-tiler sample OUT KIND LAT LON [--grid ROWSxCOLS]
-  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE]
-  water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE]
+  water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
+  water-tiler land-water-done BAND OUT [--lake-depth INDEX] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
   water-tiler lake-depth-index DIR OUT
-  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE]
+  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N] [--ice-south FILE] [--ice-north FILE] [--glaciers DIR]
   water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG
   water-tiler glacier SHP DBF RGI_ID";
 
@@ -160,7 +165,8 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("glacier") => glacier(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
         Some("land-water-done") => {
-            let (args, ice) = take_ice(&args[1..])?;
+            let (args, glaciers) = take_glaciers(&args[1..])?;
+            let (args, ice) = take_ice(&args)?;
             let (positional, depth) = take_depth(&args)?;
             let [band, out] = &positional[..] else {
                 return Err(USAGE.into());
@@ -168,9 +174,14 @@ fn run(args: &[String]) -> Result<(), String> {
             let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
             let hash = depth.as_ref().map(LakeDepth::sha256);
             let ice = ice.hashes().map_err(|e| e.to_string())?;
+            let glaciers = glaciers
+                .as_ref()
+                .map(GlacierDir::sha256)
+                .transpose()
+                .map_err(|e| e.to_string())?;
             // Exit 1 is reserved for not done: a band done with the other
             // setting exits 2.
-            match land_water::band_done_setting(&PathBuf::from(out), band, hash, &ice) {
+            match land_water::band_done_glaciers(&PathBuf::from(out), band, hash, &ice, glaciers) {
                 Ok(true) => Ok(()),
                 Ok(false) => std::process::exit(1),
                 Err(e) => {
@@ -206,12 +217,19 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("land-water-finish") => {
             // The same grid options as synth: --fine-grid for the fine
             // pyramid, --grid for the coarse pyramids finished with it.
-            let (args, ice) = take_ice(&args[1..])?;
+            let (args, glaciers) = take_glaciers(&args[1..])?;
+            let (args, ice) = take_ice(&args)?;
             let (rest, fine_grid, _) = parse_fine(&args, "--fine-grid")?;
             let (dir, grid, opts) = parse(&rest)?;
             let start = Instant::now();
-            let f = land_water::finish_ice(&dir, &fine_grid, &ice, opts.threads)
-                .map_err(|e| e.to_string())?;
+            let f = land_water::finish_glaciers(
+                &dir,
+                &fine_grid,
+                &ice,
+                glaciers.as_ref(),
+                opts.threads,
+            )
+            .map_err(|e| e.to_string())?;
             print_fine("land-water-finish", &f, start);
             let r = finish(&dir, grid, opts).map_err(|e| e.to_string())?;
             print_report("land-water-finish", &r, start);
@@ -242,6 +260,25 @@ fn take_depth(args: &[String]) -> Result<(Vec<String>, Option<LakeDepth>), Strin
     Ok((rest, depth))
 }
 
+/// Takes `--glaciers DIR` out of `args`; returns the other arguments and
+/// the directory's region pairs, if named.
+fn take_glaciers(args: &[String]) -> Result<(Vec<String>, Option<GlacierDir>), String> {
+    let mut rest = Vec::new();
+    let mut dir = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--glaciers" => dir = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
+            _ => rest.push(a.clone()),
+        }
+    }
+    let dir = dir
+        .map(|d| GlacierDir::open(&d))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    Ok((rest, dir))
+}
+
 /// Takes `--ice-south FILE` and `--ice-north FILE` out of `args`; returns
 /// the other arguments and the files named.
 fn take_ice(args: &[String]) -> Result<(Vec<String>, IceFiles), String> {
@@ -260,7 +297,8 @@ fn take_ice(args: &[String]) -> Result<(Vec<String>, IceFiles), String> {
 
 /// Cuts one band of fine tiles.
 fn land_water_band(args: &[String]) -> Result<(), String> {
-    let (args, ice) = take_ice(args)?;
+    let (args, glaciers) = take_glaciers(args)?;
+    let (args, ice) = take_ice(&args)?;
     let (args, depth) = take_depth(&args)?;
     let mut rest = Vec::new();
     let mut region = None;
@@ -280,7 +318,7 @@ fn land_water_band(args: &[String]) -> Result<(), String> {
     let band: u32 = band.parse().map_err(|_| format!("band: {band}"))?;
     let (raw, geoid, out) = (PathBuf::from(raw), PathBuf::from(geoid), PathBuf::from(out));
     let start = Instant::now();
-    let w = land_water::cut_band_ice(
+    let w = land_water::cut_band_glaciers(
         &grid,
         band,
         &raw,
@@ -289,6 +327,7 @@ fn land_water_band(args: &[String]) -> Result<(), String> {
         region.as_ref(),
         depth.as_ref(),
         &ice,
+        glaciers.as_ref(),
         opts.threads,
     )
     .map_err(|e| e.to_string())?;
@@ -482,12 +521,9 @@ fn glacier(args: &[String]) -> Result<(), String> {
         .find(|g| g.id == *id)
         .ok_or_else(|| format!("no glacier {id}"))?;
     println!(
-        "{}: area {:.4} km2, zmin {} m, zmax {} m, slope {:.4} deg, box W {} S {} E {} N {}, {} rings",
+        "{}: area {:.4} km2, box W {} S {} E {} N {}, {} rings",
         g.id,
         g.area / 1e6,
-        g.zmin,
-        g.zmax,
-        g.slope.to_degrees(),
         g.bbox[0],
         g.bbox[1],
         g.bbox[2],
@@ -497,13 +533,7 @@ fn glacier(args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let r = rasterize(g, &Grid::FINE).map_err(|e| e.to_string())?;
     let e = r.estimate;
-    println!(
-        "tau {:.0} Pa ({:.4} bar), h_f {:.2} m, h_mean {:.2} m",
-        e.tau,
-        e.tau / 1e5,
-        e.h_f,
-        e.h_mean
-    );
+    println!("h_mean {:.2} m", e.h_mean);
     let top = r.thickness.iter().fold(0.0f32, |a, &b| a.max(b));
     println!(
         "window row {} col {}, {} by {}; {} samples inside; D {:.1} m; largest thickness {:.2} m; {:.2} s",
