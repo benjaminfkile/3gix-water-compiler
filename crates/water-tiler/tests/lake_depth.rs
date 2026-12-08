@@ -285,7 +285,7 @@ fn one(r: &Raster, lat: f64, lon: f64) -> Option<u16> {
     }
     let m = r.v[row as usize * r.w as usize + col as usize];
     Some(if m.is_finite() && m != NODATA && m > 0.0 {
-        (f64::from(m) / 0.05).round().clamp(1.0, 65535.0) as u16
+        (f64::from(m) / 0.1).round().clamp(1.0, 65535.0) as u16
     } else {
         0
     })

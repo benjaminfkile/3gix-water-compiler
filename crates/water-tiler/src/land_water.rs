@@ -789,8 +789,8 @@ pub struct Finished {
     pub tiles: u64,
     /// Bytes of all fine tiles and the state map.
     pub bytes: u64,
-    /// Level 0 tiles all dry, all ocean, and stored.
-    pub level0: [u64; 3],
+    /// Level 0 tiles all dry, all ocean, stored, and coarse.
+    pub level0: [u64; 4],
     /// Bytes of the state map.
     pub state_bytes: u64,
 }
@@ -863,6 +863,13 @@ pub fn finish(out: &Path, grid: &Grid, threads: usize) -> Result<Finished, LandW
         .collect::<Result<Vec<_>, _>>()?;
     let map = StateMap::new(rows0, cols0, level0)
         .ok_or_else(|| err("the bands do not give a fine grid's level 0"))?;
+    // Building levels 1 to 3 over coarse tiles is the ice sheet cut's
+    // business (W3a2): until then a coarse level 0 tile is an error.
+    if map.level0().contains(&TileState::Coarse) {
+        return Err(err(
+            "a band gave a coarse level 0 tile: building levels 1 to 3 over coarse tiles is not built yet",
+        ));
+    }
 
     // Levels 1 to 4: tile by tile from four whole children.
     for level in 1..=FINE_LEVELS {

@@ -20,11 +20,14 @@
 //!   4).
 //! - [`lake_depth`]: the GLOBathy index and the depth of lake and river
 //!   samples in the band cut (W2b brief items 2 and 3).
+//! - [`ice_sheet`]: the BedMachine ice sheets, their projection and their
+//!   reader (W3a brief item 3).
 //! - [`probe`]: values read back from a cut, to verify it.
 
 #![warn(missing_docs)]
 
 pub mod geoid;
+pub mod ice_sheet;
 pub mod lake_depth;
 pub mod land_water;
 pub mod optics;

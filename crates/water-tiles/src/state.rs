@@ -14,10 +14,15 @@
 //!
 //! Two bits per level 0 tile ([`TileState`]): 0 all dry (every sample class
 //! 0, fraction 0, surface 0, depth 0), 1 all ocean (every sample class 1,
-//! fraction 255, surface 0, depth 0), 2 stored. A tile of levels 1 to 3 is
-//! all dry or all ocean when its four children are and agree, and stored
-//! otherwise; the map answers that from level 0 ([`StateMap::state`]).
-//! Every tile of level [`FINE_LEVELS`] and up is stored.
+//! fraction 255, surface 0, depth 0), 2 stored, 3 coarse (W3a brief item
+//! 2): the tile is not stored and what is there is what level
+//! [`FINE_LEVELS`] says, as on the smooth inside of an ice sheet. A tile of
+//! levels 1 to 3 is all dry, all ocean, or coarse when its four children
+//! are and agree, and stored otherwise; the map answers that from level 0
+//! ([`StateMap::state`]). Every tile of level [`FINE_LEVELS`] and up is
+//! stored.
+//!
+//! Version 2 added the coarse state; version 1 is no longer read.
 //!
 //! # Bytes
 //!
@@ -26,7 +31,7 @@
 //! | Offset | Size | Field |
 //! |---|---|---|
 //! | 0 | 4 | magic `3GWM` |
-//! | 4 | 2 | version, `u16` LE, 1 |
+//! | 4 | 2 | version, `u16` LE, 2 |
 //! | 6 | 2 | reserved, 0 |
 //! | 8 | 4 | level 0 tile rows, `u32` LE |
 //! | 12 | 4 | level 0 tile columns, `u32` LE |
@@ -45,7 +50,7 @@ use crate::grid::Grid;
 pub const MAGIC: [u8; 4] = *b"3GWM";
 
 /// The state map version this crate reads and writes.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Length of the header in bytes.
 pub const HEADER_LEN: usize = 16;
@@ -66,15 +71,19 @@ pub enum TileState {
     Ocean = 1,
     /// The tile is stored.
     Stored = 2,
+    /// The tile is not stored: its values are those of level
+    /// [`FINE_LEVELS`] there.
+    Coarse = 3,
 }
 
 impl TileState {
-    /// The state of its two bit code, or `None` for 3.
+    /// The state of its two bit code, or `None` above 3.
     pub const fn from_code(code: u8) -> Option<TileState> {
         match code {
             0 => Some(TileState::Dry),
             1 => Some(TileState::Ocean),
             2 => Some(TileState::Stored),
+            3 => Some(TileState::Coarse),
             _ => None,
         }
     }
@@ -173,9 +182,9 @@ impl StateMap {
         &self.levels[0].2
     }
 
-    /// Level 0 tiles of each state: dry, ocean, stored.
-    pub fn level0_counts(&self) -> [u64; 3] {
-        let mut n = [0u64; 3];
+    /// Level 0 tiles of each state: dry, ocean, stored, coarse.
+    pub fn level0_counts(&self) -> [u64; 4] {
+        let mut n = [0u64; 4];
         for &s in self.level0() {
             n[s as usize] += 1;
         }
@@ -210,7 +219,7 @@ impl StateMap {
 
     /// Decodes a map from its bytes: exactly one zstd frame, the magic, the
     /// version, a reserved 0, a fine grid's shape, and exactly the states'
-    /// bytes, with no code 3 and no bits past the last tile.
+    /// bytes, with no bits past the last tile.
     pub fn decode(bytes: &[u8]) -> Result<StateMap, TileError> {
         let bad = |what: &str| TileError::Compression(format!("state map: {what}"));
         // The full fine grid's map is the largest there is.
@@ -243,7 +252,7 @@ impl StateMap {
                 }
                 continue;
             }
-            states.push(TileState::from_code(code).ok_or_else(|| bad("state 3"))?);
+            states.push(TileState::from_code(code).ok_or_else(|| bad("state code"))?);
         }
         StateMap::new(rows, cols, states).ok_or_else(|| bad("not a fine grid's shape"))
     }
@@ -277,12 +286,12 @@ mod tests {
         assert_eq!(m.state(3, 0, 1), Stored);
         assert_eq!(m.state(3, 0, 0), Stored);
         assert_eq!(m.state(4, 0, 0), Stored);
-        assert_eq!(m.level0_counts(), [111, 16, 1]);
+        assert_eq!(m.level0_counts(), [111, 16, 1, 0]);
         let bytes = m.encode();
         assert_eq!(bytes, m.encode());
         assert_eq!(StateMap::decode(&bytes).unwrap(), m);
         let mut raw = m.raw_bytes();
-        raw[HEADER_LEN] |= 3;
+        raw[4] = 1;
         let bad = zstd::bulk::compress(&raw, ZSTD_LEVEL).unwrap();
         assert!(StateMap::decode(&bad).is_err());
         let mut raw = m.raw_bytes();
@@ -300,5 +309,32 @@ mod tests {
         let bytes = m.encode();
         assert!(bytes.len() < 4096, "{}", bytes.len());
         assert_eq!(StateMap::decode(&bytes).unwrap(), m);
+    }
+
+    #[test]
+    fn coarse_round_trips_and_parents() {
+        use TileState::*;
+        // 8 by 16 level 0 tiles: the first 2 by 2 block coarse, the next
+        // block three coarse and one stored, one more coarse beside dry.
+        let mut s = vec![Dry; 128];
+        for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (0, 3), (1, 2)] {
+            s[r * 16 + c] = Coarse;
+        }
+        s[16 + 3] = Stored;
+        s[5 * 16 + 5] = Coarse;
+        let m = StateMap::new(8, 16, s).unwrap();
+        assert_eq!(m.state(0, 0, 0), Coarse);
+        assert_eq!(m.state(1, 0, 0), Coarse);
+        assert_eq!(m.state(1, 0, 1), Stored);
+        assert_eq!(m.state(1, 2, 2), Stored);
+        assert_eq!(m.state(2, 0, 0), Stored);
+        assert_eq!(m.state(4, 0, 0), Stored);
+        assert_eq!(m.level0_counts(), [119, 0, 1, 8]);
+        assert_eq!(TileState::parent(&[Coarse; 4]), Coarse);
+        assert_eq!(TileState::parent(&[Coarse, Coarse, Coarse, Dry]), Stored);
+        let bytes = m.encode();
+        assert_eq!(StateMap::decode(&bytes).unwrap(), m);
+        assert_eq!(TileState::from_code(3), Some(Coarse));
+        assert_eq!(TileState::from_code(4), None);
     }
 }

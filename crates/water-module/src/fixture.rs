@@ -129,7 +129,8 @@ pub fn fine_tile(key: FineKey) -> FineTile {
     match state_map().state_of(key) {
         TileState::Dry => return FineTile::filled(key, Stored::default()),
         TileState::Ocean => return FineTile::filled(key, Stored::OCEAN),
-        TileState::Stored => {}
+        // The fixture world has no coarse tile.
+        TileState::Stored | TileState::Coarse => {}
     }
     if key.level == 0 {
         return water_tiles::fixture::fine_tile(key.row, key.col);

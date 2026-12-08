@@ -34,7 +34,7 @@
 //!
 //! A lake or river sample's depth is that pixel's value in the lake with
 //! the lowest id whose raster has a value there that is finite, not
-//! nodata, and above 0: `round(meters / 0.05)` clamped to 1 to 65535
+//! nodata, and above 0: `round(meters / 0.1)` ([`DEPTH_STEP`]) clamped to 1 to 65535
 //! ([`depth_steps`]). Where no raster has one, depth stays 0 (not known).
 //!
 //! # Memory
@@ -142,7 +142,7 @@ impl IndexEntry {
 }
 
 /// The depth channel's value for `meters` of a raster pixel: `None` unless
-/// it is finite, not nodata, and above 0; else `round(meters / 0.05)`
+/// it is finite, not nodata, and above 0; else `round(meters / 0.1)`
 /// clamped to 1 to 65535.
 pub fn depth_steps(meters: f32) -> Option<u16> {
     if !meters.is_finite() || meters == NODATA || meters <= 0.0 {
