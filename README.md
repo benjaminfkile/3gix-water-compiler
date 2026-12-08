@@ -84,7 +84,7 @@ One zstd frame (level 9) of:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic `3GWF` |
-| 4 | 2 | version, `u16` LE, 1 |
+| 4 | 2 | version, `u16` LE, 2 |
 | 6 | 1 | level, `u8` |
 | 7 | 1 | reserved, 0 |
 | 8 | 4 | row, `u32` LE |
@@ -96,7 +96,9 @@ One zstd frame (level 9) of:
 | class | `u8` | the kind of water or ice that most of the sample's wet part is: 0 none, 1 ocean, 2 lake, 3 river, 4 stream, 5 land ice, 6 floating ice (the GLO-30 cut writes 0 to 3) |
 | fraction | `u8` | `value / 255`: the share of the sample that is water or ice; 0 or 255 at level 0 |
 | surface | `i32` | height of the top of the water or ice above the WGS84 ellipsoid, millimeters; 0 where fraction is 0 and where class is ocean (the sea's height is coarse kind 2) |
-| depth | `u16` | thickness of the water or ice, steps of 0.05 m, saturating; 0 means not known (the cut writes GLOBathy's depth when cut with `--lake-depth`, else 0) |
+| depth | `u16` | thickness of the water or ice, steps of 0.1 m (`DEPTH_STEP`), saturating at 6553.5 m; 0 means not known (the cut writes GLOBathy's depth when cut with `--lake-depth`, else 0) |
+
+Version 2 differs from version 1 only in the depth step (0.1 m instead of 0.05 m, which ended at 3276 m), so ice up to 4.8 km thick fits. Version 1 is no longer read or written.
 
 Tile id: `(1 << 63) | (level << 48) | (row << 24) | col`, so fine and coarse ids never collide in one manifest. A fine tile of levels 0 to 3 is stored only when it is neither all dry nor all ocean; levels 4 to 10 are stored whole.
 
@@ -109,14 +111,15 @@ The state map (`water_tiles::state`) says which fine tiles are stored. Two bits 
 | 0 | all dry: every sample class 0, fraction 0, surface 0, depth 0; not stored |
 | 1 | all ocean: every sample class 1, fraction 255, surface 0, depth 0; not stored |
 | 2 | stored |
+| 3 | coarse: not stored; what is there is what level 4 says (the smooth inside of an ice sheet) |
 
-A tile of levels 1 to 3 is all dry or all ocean when its four children are and agree, and stored otherwise; the map answers that from level 0 (`StateMap::state(level, row, col)`). Levels 4 to 10 are always stored. Bytes: one zstd frame (level 9) of `"3GWM"`, version `u16` 1, reserved `u16` 0, level 0 tile rows `u32`, level 0 tile columns `u32` (720 and 1440 on the fine grid; fewer on a test grid of the same layout, which the shape gives), then the packed states, unused bits 0.
+A tile of levels 1 to 3 is all dry, all ocean, or coarse when its four children are and agree, and stored otherwise; the map answers that from level 0 (`StateMap::state(level, row, col)`). Levels 4 to 10 are always stored. Bytes: one zstd frame (level 9) of `"3GWM"`, version `u16` 2 (version 2 added the coarse state; version 1 is no longer read), reserved `u16` 0, level 0 tile rows `u32`, level 0 tile columns `u32` (720 and 1440 on the fine grid; fewer on a test grid of the same layout, which the shape gives), then the packed states, unused bits 0.
 
 The map is not a source tile: it is written as `tiles/fine/state.3gwm` but left out of the manifest and the upload. The water module compiles it in (`crates/water-module/data/fine-state.3gwm`, see the water module below), as the terrain module compiles its presence map, so a new cut of the fine tiles is a new module version. `water_tiles::state::STATE_ID`, `(1 << 63) | (0xFF << 48)` (no fine tile has level 255), names it where tools list it beside tiles.
 
 Coarser levels: fraction is the rounded mean of the four fractions below; surface is the fraction-weighted mean of the samples below whose class is not ocean (0 when there are none); depth is the fraction-weighted mean of the samples below whose class is not ocean and whose depth is known (not 0), 0 when there are none and at least 1 otherwise, so a known depth is never averaged with unknown ones; class is the class with the largest summed fraction below, ties to the lower number. Where the rounded fraction is 0, class, surface, and depth are 0 too. Integer arithmetic, rounding half away from zero.
 
-Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface and depth bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; class of the nearest of the four samples with a fraction above 0, else 0. It takes the state map: a sample in an all dry tile reads class 0, fraction 0; in an all ocean tile class 1, fraction 255, surface 0, depth 0; in a stored tile the caller must have supplied the tile (an error otherwise). `water_tiles::fine::tiles_for_region` lists only stored tiles, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles and the state map too.
+Sampling (`water_tiles::fine::sample`): fraction bilinear over the four nearest sample centers; surface bilinear weighted by fraction over the samples that are not ocean, so dry and ocean samples never pull a lake's height down; depth the same over those of them whose depth is known (0 when none is); class of the nearest of the four samples with a fraction above 0, else 0. It takes the state map: a sample in an all dry tile reads class 0, fraction 0; in an all ocean tile class 1, fraction 255, surface 0, depth 0; in a stored tile the caller must have supplied the tile (an error otherwise). At a place in a coarse tile (the tile of the sampled level that holds the nearest sample) on levels 0 to 3 the result is that of level 4 there, and the caller must have supplied the level 4 tile; a stencil sample of a stored tile's neighbour that is coarse reads the level 4 sample holding it. `water_tiles::fine::tiles_for_region` lists only stored tiles, and where the box meets a coarse tile the level 4 tiles of the box, each once, ascending, and `level_for` picks a level as for coarse tiles. The determinism digest covers the fine tiles and the state map too.
 
 ### Cutting the fine tiles
 
@@ -131,7 +134,7 @@ sh scripts/land-water.sh WORK_DIR GEOID_DIR OUT [--keep-raw] [--lake-depth INDEX
 - `land-water-band` cuts one band of four degrees of latitude (band 0 northernmost, 45 in all; one row of level 4 tiles) from the raw Copernicus GLO-30 tiles in `RAW_DIR`, flat, as `{name}_DEM.tif` and `{name}_WBM.tif` (for example `Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif`), exactly as the terrain tiler reads them, widths that shrink toward the poles included. `GEOID_DIR` is a cut of coarse kind 1 (`water-tiler geoid`). A level 0 sample takes the water body mask value of its nearest raw pixel: 0 land, 1 ocean, 2 lake, 3 river; where no raw tile exists it is ocean. For lake and river samples, surface is the elevation of that same raw pixel (GLO-30 flattens water bodies) plus the geoid height at the sample (bilinear on the geoid's base level), in millimeters. A level 0 tile is written only when it is neither all dry nor all ocean; a place with no raw tile is all ocean and writes nothing, so a band without raw tiles writes no tile. The band writes `fine-bands/{band}.entries` last (its tiles' manifest entries and the state of each of its level 0 tiles), which marks it done. With `--box` only the level 0 tiles touching the box are cut, and the band is not marked done.
 - With `--lake-depth INDEX` the band takes lake and river depth from GLOBathy (below); the entries file records the index's SHA-256, and a done band cut again with the other setting (with depth or without, or another index) is an error that says to cut into a fresh directory. Ocean and dry samples never get a depth.
 - `land-water-done` exits 0 when a band is done and 1 otherwise; with `--lake-depth INDEX`, or without it, it exits 2 when the band was done with the other setting.
-- `land-water-finish` builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present, not the state map. `finish` and `upload` include the fine tiles whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
+- `land-water-finish` refuses a band that gave a coarse level 0 tile (building levels 1 to 3 over coarse tiles is not built yet). It builds levels 1 to 3 for the stored tiles (reading uniform children from their state), levels 4 to 10 whole, the state map, and `fine.entries`, then runs `finish`, so the directory's one `manifest.bin` and `summary.json` list the fine tiles (as kind 0, `fine`) and every coarse kind present, not the state map. `finish` and `upload` include the fine tiles whenever `fine.entries` is there. It takes the grid options of `synth`, `--fine-grid` for the fine grid and `--grid` for the coarse one, so it finishes a directory `synth` made on small grids.
 - `--grid ROWSxCOLS` on the fine commands names a smaller fine grid of the same layout (tiles of 960 samples, `rows / 180` samples per degree, a whole number of level 4 tile rows whose count divides 180), for tests; for example `46080x92160`, three bands of 60 degrees.
 - `scripts/land-water.sh` passes `--lake-depth INDEX` to the band cut and to the done check when given. It downloads each band's raw tiles from the public bucket `https://copernicus-dem-30m.s3.amazonaws.com` (the terrain compiler's `scripts/glo30.sh`, same raw names), cuts the band, and deletes the raw tiles before the next band unless `--keep-raw` is given, in which case they stay in `WORK_DIR/band-N` for the terrain tiler. Rerun to resume.
 - `synth` also builds the synthetic fine world (`water_tiles::fixture::fine_world`: a coast, three made-up lakes at different heights, a river) as a whole fine pyramid: its stored level 0 tiles, each band's states, then the fine finish with its state map. `--fine-grid ROWSxCOLS` names a smaller fine grid of the same layout.
@@ -143,7 +146,7 @@ Output layout: `<dir>/tiles/fine/{level}/{row}/{col}.3gwf` and `<dir>/tiles/fine
 GLOBathy gives an estimated depth for each of 1,427,688 lakes: a model, not a measurement. Unzipped, it is one GeoTIFF per lake under one directory as `<bucket>/<from>_<to>/<id>_bathymetry.tif` (`id` the lake's number): one band of `f32`, depth in meters, positive down, nodata -9999 outside the lake, LZW compressed strips of one row, north row first, pixel is area, 1/3600 degree pixels, the tiepoint at the west and north edges of pixel (0, 0). Each raster covers its lake's bounding box, so neighbors overlap.
 
 - `lake-depth-index DIR OUT` reads only each raster's header and writes one line per lake, sorted by id: `id west north width height path` (degrees, printed to read back to the same `f64`; the path relative to `DIR`). A file whose header is not this layout is named; every such file is listed, the run exits non zero, and no index is written. Write the index beside the bucket directories: the band cut finds the rasters in the index's own directory, or under `--lake-depth-dir DIR`. Two runs give the same bytes. The index is a local working file, not a source tile.
-- The pixel rule: a sample at `lat`, `lon` in a raster with west edge `w` and north edge `n` reads column `floor((lon - w) * 3600 + 0.25)` and row `floor((n - lat) * 3600 + 0.25)` (sample centers lie on pixel edges; the quarter keeps rounding from picking the pixel), the longitude wrapped by whole turns so rasters across 180 degrees read right. A lake or river sample's depth is that pixel's value in the lake with the lowest id that has a value there that is finite, not nodata, and above 0, as `round(meters / 0.05)` clamped to 1 to 65535. Depth 0 means not known: no raster has a value there.
+- The pixel rule: a sample at `lat`, `lon` in a raster with west edge `w` and north edge `n` reads column `floor((lon - w) * 3600 + 0.25)` and row `floor((n - lat) * 3600 + 0.25)` (sample centers lie on pixel edges; the quarter keeps rounding from picking the pixel), the longitude wrapped by whole turns so rasters across 180 degrees read right. A lake or river sample's depth is that pixel's value in the lake with the lowest id that has a value there that is finite, not nodata, and above 0, as `round(meters / 0.1)` clamped to 1 to 65535. Depth 0 means not known: no raster has a value there.
 - Memory: a raster is never decoded whole; a tile reads only the rows it samples, one strip each.
 
 ### Cutting the datasets
@@ -158,6 +161,25 @@ Resampling: every tile sample takes the source bilinearly interpolated in the so
 | `sea-surface FILE OUT` | 2 | `DTU21MSS_1min_WGS84.nc`: `lat` 10800 (`f64`, ascending), `lon` 21600 (`f64`, 0 to 360), cell centered; `mean_sea_surf_sol2` `i32` with `scale_factor` 0.0001, meters above the ellipsoid; global attributes `semi_major_axis` 6378137.0 and `inverse_flattening` 298.257223563 required | DTU Space, https://doi.org/10.11583/DTU.19383221.v2 |
 | `tides DIR OUT` | 3 | `DIR/<C>_ocean_eot20.nc` for all 17 constituents `2N2, J1, K1, K2, M2, M4, MF, MM, N2, O1, P1, Q1, S1, S2, SA, SSA, T2`: `lat` 1441 (-90 first), `lon` 2881 (0 to 360, the last column ignored), `real` and `imag` in centimeters at the grid points; a point is missing where both are exactly 0 | https://doi.org/10.17882/79489 |
 | `optics DIR OUT` | 4 | `AQUA_MODIS.<dates>.L3m.CU.<suite>.<product>.4km.nc`, one for each of `chlor_a`, `Kd_490`, `Rrs_667` (band 0), `Rrs_547` (band 1), `Rrs_443` (band 2): `lat` 4320 (north first), `lon` 8640 (-179.97917 first), 1/24 degree, cell centered; `chlor_a` `f32` mg/m^3, `Kd_490` `i16` with `scale_factor` 0.0002, each `Rrs_*` `i16` with `scale_factor` 0.000002 and `add_offset` 0.05; fill -32767 everywhere, a cell missing when any product is fill; a negative reflectance is stored as 0 | NASA Ocean Biology Processing Group (Earthdata login), https://doi.org/10.5067/AQUA/MODIS/L3M/CHL/2022.0 and https://doi.org/10.5067/AQUA/MODIS/L3M/KD/2022.0 |
+
+### The ice sheets (BedMachine)
+
+BedMachine Antarctica (version 4) and BedMachine Greenland (version 7) give the ice of the two great ice sheets and the rock under it, measured by radar and interpolated. `water_tiler::ice_sheet` reads them; cutting them into the fine tiles is not built yet. Each is a NetCDF4 file:
+
+| | South | North |
+|---|---|---|
+| grid | 13333 x 13333, 500 m | 18346 rows x 10218 columns, 150 m |
+| `x` (cell centers, ascending) | -3,333,000 to 3,333,000 | -652,925 to 879,625 |
+| `y` (cell centers, descending) | 3,333,000 to -3,333,000 | -632,675 to -3,384,425 |
+| projection | polar stereographic, south, true scale at 71 S, central meridian 0 | polar stereographic, north, true scale at 70 N, central meridian 45 W |
+
+Both on the WGS84 ellipsoid. Variables, each `(y, x)`: `mask` `i8` (0 ocean, 1 land without ice, 2 grounded ice, 3 floating ice; 4 in the south is a lake under the ice, 4 in the north is land that is not part of the sheet); `surface`, `thickness`, `bed`, `geoid` `f32` meters above the geoid the file carries; `firn` `f32` meters, south only. -9999 is fill everywhere, with or without a fill attribute. `x` and `y` (`i32` meters) are read from the file and must be evenly spaced; the projection is the one of the sheet named (`south` or `north`), not read from attributes.
+
+- Projection (`project`): ellipsoidal polar stereographic with a standard parallel (Snyder, Map Projections: A Working Manual, equations 21-33, 21-34, 15-9, 14-15), with only `+ - * / sqrt` and the core library's deterministic `sin`, `cos`, `exp`; the one power, of a ratio between 0.84 and 1, goes through its logarithm by the series of `2 atanh((r - 1) / (r + 1))`. It matches fixed points to 1 mm.
+- Top: `surface + geoid`, and in the south `+ firn` (the stored surface there has the air of the firn taken out; adding it back gives the real top), meters above the ellipsoid. Thickness: `thickness`, and in the south `+ firn`. Cells whose mask is 0 or 1 (or 4 in the north), or whose values are fill, hold no ice.
+- Memory: the reader keeps a class (`u8`), a top (`f32`), and a thickness (`f32`) for every cell, 9 bytes a cell: about 1.6 GB for the south (177.8 million cells) and 1.7 GB for the north (187.5 million cells).
+- Sampling (`IceSheet::sample`): none outside the grid. The class is the nearest cell's: 2 (and 4 in the south) land ice (class 5), 3 floating ice (class 6), otherwise no ice (class 0, distinct from outside the grid). Top and thickness are bilinear between the four cell centers around the point, over those that hold ice, their weights scaled to sum to 1.
+- `water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG` prints the projected point and the sample, to check against the real files.
 
 ### Verifying a cut
 
@@ -241,7 +263,7 @@ A sheet's time counts from the Unix epoch. With `R` and `Q` the in-phase and qua
 - Fresh water optics are placeholders.
 - A river mouth may step by the difference between the geoid and the mean sea surface: rivers stand on the geoid, the sea on the mean sea surface.
 - The ocean extinction applies Austin and Petzold's relation above an attenuation at 490 nm of 0.16 per meter too, where the paper does not give it.
-- The state map says only whether a fine tile is all dry, all ocean, or stored, so a tile whose fine tiles may hold water (a stored one among them) lists the coarse tiles of kinds 2, 3, and 4 even when its only water is a lake or a river. A tile whose fine tiles are all dry lists nothing.
+- The state map says only whether a fine tile is all dry, all ocean, stored, or coarse (a coarse place lists the level 4 fine tile it reads), so a tile whose fine tiles may hold water (a stored one among them) lists the coarse tiles of kinds 2, 3, and 4 even when its only water is a lake or a river. A tile whose fine tiles are all dry lists nothing.
 
 ### Command
 
@@ -269,4 +291,5 @@ The coarse kinds and the fine tiles are cut from these datasets (`plan.md`, data
 | 3 tides | EOT20 tides | CC BY 4.0 | Hart-Davis et al. 2021, doi 10.17882/79489 and doi 10.5194/essd-13-3869-2021 |
 | 4 water optics | Water colour and clarity: MODIS-Aqua chlorophyll and Kd490 (NASA) | no restrictions (NASA's default), citation asked | doi 10.5067/AQUA/MODIS/L3M/CHL/2022.0 and doi 10.5067/AQUA/MODIS/L3M/KD/2022.0 |
 | fine tiles, depth | GLOBathy lake depth | CC0 1.0 (the data records; the paper is CC BY 4.0) | Khazaei et al. 2022, doi 10.6084/m9.figshare.c.5243309.v1 |
+| fine tiles, ice sheets | BedMachine Antarctica version 4 and Greenland version 7 | no restrictions, citation required | Morlighem 2026, doi 10.5067/POJQI54A45HX and doi 10.5067/7U2049INNRMP |
 | fine tiles | Copernicus DEM GLO-30 with its water body mask | the Copernicus DEM licence (its own text; use, change, and redistribution allowed, commercial too) | "produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved", and "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30"; both pass on to whoever receives the tiles |

@@ -231,7 +231,8 @@ pub fn bounds(key: &SurfaceKey) -> (f64, f64, f64, f64) {
 /// map tells: from the map on the levels it holds, and on coarser levels
 /// the parent rule ([`TileState::parent`]) over the tile's descendants on
 /// the coarsest level the map holds (a tile built only from all dry tiles
-/// is all dry, though it is stored). Outside the grid: stored.
+/// is all dry, though it is stored). Outside the grid: stored. A coarse
+/// tile is not uniform: a tile over one is stored.
 pub fn uniform_state(states: &StateMap, level: u8, row: u32, col: u32) -> TileState {
     let top = FINE_LEVELS - 1;
     if level <= top {
@@ -249,7 +250,9 @@ pub fn uniform_state(states: &StateMap, level: u8, row: u32, col: u32) -> TileSt
         for c in c0..c0.saturating_add(n).min(cols) {
             let s = states.state(top, r, c);
             match first {
-                _ if s == TileState::Stored => return TileState::Stored,
+                _ if matches!(s, TileState::Stored | TileState::Coarse) => {
+                    return TileState::Stored
+                }
                 None => first = Some(s),
                 Some(f) if f != s => return TileState::Stored,
                 Some(_) => {}
@@ -263,7 +266,8 @@ pub fn uniform_state(states: &StateMap, level: u8, row: u32, col: u32) -> TileSt
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
     /// The stored fine tiles of the tile's and the parent's fine levels,
-    /// ascending and unique.
+    /// and the level 4 tiles coarse places among them read
+    /// ([`fine::tiles_for_region`]), ascending and unique.
     pub fine: Vec<u64>,
     /// Whether any of those tiles may hold water: false when every one is
     /// all dry ([`uniform_state`]), and then the key is the empty sheet
@@ -281,10 +285,8 @@ pub fn region(grids: &Grids, states: &StateMap, key: &SurfaceKey) -> Region {
         for id in grids.fine.tiles_for_region(0, level, la0, la1, lo0, lo1) {
             let k = FineKey::from_grid_key(TileKey::from_id(id));
             wet |= uniform_state(states, k.level, k.row, k.col) != TileState::Dry;
-            if states.state_of(k) == TileState::Stored {
-                ids.push(k.id());
-            }
         }
+        ids.extend(fine::tiles_for_region(states, level, la0, la1, lo0, lo1));
     }
     ids.sort_unstable();
     ids.dedup();

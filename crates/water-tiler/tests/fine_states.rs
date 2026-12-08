@@ -515,7 +515,7 @@ fn synth_builds_a_whole_small_fine_pyramid() {
     }
     // One level 0 tile holds the whole made-up region; the rest is dry.
     assert_eq!(fine_region_on(&g), vec![(21, 53)]);
-    assert_eq!(fa.level0, [g.tile_count(0) - 1, 0, 1]);
+    assert_eq!(fa.level0, [g.tile_count(0) - 1, 0, 1, 0]);
     let map = read_state(&a).unwrap();
     let entries = read_entries(&a.join(FINE_ENTRIES_FILE)).unwrap();
     let ids: std::collections::BTreeSet<u64> = entries.iter().map(|e| e.id).collect();
@@ -560,4 +560,27 @@ fn synth_builds_a_whole_small_fine_pyramid() {
     for d in [a, b] {
         fs::remove_dir_all(d).unwrap();
     }
+}
+
+#[test]
+fn finish_over_a_coarse_tile_is_not_built_yet() {
+    // Levels 1 to 3 over coarse tiles are the ice sheet cut's (W3a2).
+    let g = grid();
+    let out = tmp("finish-coarse");
+    for band in 0..water_tiler::land_water::bands(&g) {
+        let mut w = water_tiler::land_water::Written::default();
+        for r in band * 16..(band + 1) * 16 {
+            for c in 0..g.tile_cols(0) {
+                let s = if (r, c) == (5, 7) {
+                    TileState::Coarse
+                } else {
+                    TileState::Dry
+                };
+                w.states.push(((r, c), s));
+            }
+        }
+        water_tiler::land_water::write_band(&out, band, &w).unwrap();
+    }
+    let e = water_tiler::land_water::finish(&out, &g, 1).unwrap_err();
+    assert!(e.0.contains("not built yet"), "{e}");
 }

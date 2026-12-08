@@ -14,7 +14,12 @@
 //! water-tiler land-water-done BAND OUT [--lake-depth INDEX]
 //! water-tiler lake-depth-index DIR OUT
 //! water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
+//! water-tiler ice-sample FILE (south|north) LAT LON
 //! ```
+//!
+//! `ice-sample` reads a BedMachine file as the south or the north sheet
+//! ([`water_tiler::ice_sheet`]) and prints the class, top, and thickness
+//! at one point (degrees), or that the point is outside the grid.
 //!
 //! `land-water-band` cuts one band of four degrees of latitude of the fine
 //! tiles ([`water_tiler::land_water`]) from the raw GLO-30 tiles in
@@ -82,7 +87,8 @@ const USAGE: &str = "usage:
   water-tiler land-water-band BAND RAW_DIR GEOID_DIR OUT [--box LAT_MIN,LAT_MAX,LON_MIN,LON_MAX] [--grid ROWSxCOLS] [--threads N] [--lake-depth INDEX [--lake-depth-dir DIR]]
   water-tiler land-water-done BAND OUT [--lake-depth INDEX]
   water-tiler lake-depth-index DIR OUT
-  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]";
+  water-tiler land-water-finish OUT [--grid ROWSxCOLS] [--fine-grid ROWSxCOLS] [--threads N]
+  water-tiler ice-sample FILE (south|north) LAT_DEG LON_DEG";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -130,6 +136,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some(cmd @ ("geoid" | "sea-surface" | "tides" | "optics")) => cut_command(cmd, &args[1..]),
         Some("sample") => sample_command(&args[1..]),
+        Some("ice-sample") => ice_sample(&args[1..]),
         Some("land-water-band") => land_water_band(&args[1..]),
         Some("land-water-done") => {
             let (positional, depth) = take_depth(&args[1..])?;
@@ -348,15 +355,39 @@ fn print_report(what: &str, r: &Report, start: Instant) {
     println!("manifest {}", to_hex(&r.manifest_hash));
 }
 
+fn ice_sample(args: &[String]) -> Result<(), String> {
+    use water_tiler::ice_sheet::{IceSheet, Sheet};
+    let [file, sheet, lat, lon] = args else {
+        return Err(USAGE.into());
+    };
+    let sheet = Sheet::parse(sheet).ok_or(USAGE)?;
+    let deg = |s: &String| s.parse::<f64>().map_err(|_| format!("not a number: {s}"));
+    let (lat, lon) = (deg(lat)?, deg(lon)?);
+    let start = Instant::now();
+    let ice = IceSheet::open(&PathBuf::from(file), sheet).map_err(|e| e.to_string())?;
+    let (x, y) = water_tiler::ice_sheet::project(sheet, lat.to_radians(), lon.to_radians());
+    println!("x {x:.3} m, y {y:.3} m");
+    match ice.sample(lat.to_radians(), lon.to_radians()) {
+        None => println!("outside the grid"),
+        Some(s) => println!(
+            "class {}, top {:.3} m, thickness {:.3} m",
+            s.class, s.top, s.thickness
+        ),
+    }
+    println!("{:.2} s", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
 fn print_fine(what: &str, f: &land_water::Finished, start: Instant) {
     println!(
-        "{what}: {} fine source tiles, {} bytes (state map, not listed, {}); level 0: {} all dry, {} all ocean, {} stored; {:.2} s",
+        "{what}: {} fine source tiles, {} bytes (state map, not listed, {}); level 0: {} all dry, {} all ocean, {} stored, {} coarse; {:.2} s",
         f.tiles,
         f.bytes,
         f.state_bytes,
         f.level0[0],
         f.level0[1],
         f.level0[2],
+        f.level0[3],
         start.elapsed().as_secs_f64()
     );
 }

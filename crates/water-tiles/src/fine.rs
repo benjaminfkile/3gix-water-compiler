@@ -15,7 +15,7 @@
 //! | Offset | Size | Field |
 //! |---|---|---|
 //! | 0 | 4 | magic `3GWF` |
-//! | 4 | 2 | version, `u16` LE, 1 |
+//! | 4 | 2 | version, `u16` LE, 2 |
 //! | 6 | 1 | level |
 //! | 7 | 1 | reserved, 0 |
 //! | 8 | 4 | tile row, `u32` LE |
@@ -27,7 +27,11 @@
 //! | class | `u8` | the kind of water or ice that most of the sample's wet part is ([`class`]) |
 //! | fraction | `u8` | `value / 255`: the share of the sample that is water or ice |
 //! | surface | `i32` | height of the top of the water or ice above the WGS84 ellipsoid, millimeters; 0 where fraction is 0 and where class is ocean |
-//! | depth | `u16` | thickness of the water or ice, steps of 0.05 m, saturating; 0 means not known |
+//! | depth | `u16` | thickness of the water or ice, steps of 0.1 m ([`DEPTH_STEP`]), saturating at 6553.5 m; 0 means not known |
+//!
+//! Version 2 (W3a brief item 1) differs from version 1 only in the depth
+//! step, 0.1 m instead of 0.05 m, so ice up to 6.5 km thick fits. Version
+//! 1 is no longer read or written.
 //!
 //! # Ids and states
 //!
@@ -36,7 +40,9 @@
 //! A fine tile of levels 0 to [`FINE_LEVELS`]` - 1` is stored only when it
 //! is neither all dry nor all ocean; levels [`FINE_LEVELS`] and up are
 //! stored whole. The state map ([`crate::state`]) says which tiles are
-//! stored and what the others hold.
+//! stored and what the others hold. A tile in the coarse state
+//! ([`TileState::Coarse`]) is not stored: what is there is what level
+//! [`FINE_LEVELS`] says, and [`sample`] reads that level there.
 //!
 //! # Coarser levels
 //!
@@ -67,7 +73,7 @@ use crate::state::{StateMap, TileState};
 pub const MAGIC: [u8; 4] = *b"3GWF";
 
 /// The fine tile version this crate reads and writes.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Length of the header in bytes.
 pub const HEADER_LEN: usize = 16;
@@ -89,7 +95,7 @@ pub const FINE_LEVELS: u8 = 4;
 pub const FINE_BIT: u64 = 1 << 63;
 
 /// Meters per step of the depth channel.
-pub const DEPTH_STEP: f64 = 0.05;
+pub const DEPTH_STEP: f64 = 0.1;
 
 /// Meters per step of the surface channel.
 pub const SURFACE_STEP: f64 = 0.001;
@@ -470,19 +476,22 @@ pub struct FineSample {
 }
 
 /// The value every sample of a tile in state `s` has, or `None` for a
-/// stored tile.
+/// stored tile and for a coarse one (whose values are those of level
+/// [`FINE_LEVELS`]).
 pub fn uniform_sample(s: TileState) -> Option<Stored> {
     match s {
         TileState::Dry => Some(Stored::default()),
         TileState::Ocean => Some(Stored::OCEAN),
-        TileState::Stored => None,
+        TileState::Stored | TileState::Coarse => None,
     }
 }
 
 /// The stored sample at lattice index `(r, c)` of `level` of the state
 /// map's grid, after wrapping and clamping: the uniform value in an all dry
 /// or all ocean tile, the supplied tile's sample in a stored one, an error
-/// where a stored tile was not supplied.
+/// where a stored tile was not supplied. In a coarse tile it is the sample
+/// of level [`FINE_LEVELS`] that holds the lattice sample (the level
+/// [`FINE_LEVELS`] tile must be supplied).
 pub fn stored_at<S: FineSource + ?Sized>(
     tiles: &S,
     states: &StateMap,
@@ -491,30 +500,46 @@ pub fn stored_at<S: FineSource + ?Sized>(
     c: i64,
 ) -> Result<Stored, TileError> {
     let grid = states.grid();
-    let (key, index) = grid.locate(
-        0,
-        level,
-        grid.lattice_row(level, r),
-        grid.lattice_col(level, c),
-    );
+    let (r, c) = (grid.lattice_row(level, r), grid.lattice_col(level, c));
+    let (key, index) = grid.locate(0, level, r, c);
     let key = FineKey::from_grid_key(key);
-    if let Some(s) = uniform_sample(states.state_of(key)) {
+    let state = states.state_of(key);
+    if let Some(s) = uniform_sample(state) {
         return Ok(s);
     }
+    let (key, index) = if state == TileState::Coarse && level < FINE_LEVELS {
+        let d = FINE_LEVELS - level;
+        let (k, i) = grid.locate(0, FINE_LEVELS, r >> d, c >> d);
+        (FineKey::from_grid_key(k), i)
+    } else {
+        (key, index)
+    };
     match tiles.fine(key.id()) {
         Some(t) => Ok(t.get(index)),
         None => Err(TileError::Missing(key.id())),
     }
 }
 
+/// The state of the fine tile of `level` that holds the point at lattice
+/// position `(y, x)` (its nearest sample).
+fn state_at(states: &StateMap, level: u8, y: f64, x: f64) -> TileState {
+    let grid = states.grid();
+    let r = grid.lattice_row(level, (y + 0.5).floor() as i64);
+    let c = grid.lattice_col(level, (x + 0.5).floor() as i64);
+    states.state_of(FineKey::from_grid_key(grid.locate(0, level, r, c).0))
+}
+
 /// Water at latitude `lat` and longitude `lon` (radians) on `level`
 /// (W2a brief item 3): fraction bilinear over the four nearest sample
-/// centers; surface and depth bilinear weighted by fraction over the
-/// samples that are not ocean (0 when there are none); class of the
-/// nearest of the four with a fraction above 0, else 0. On the grid of
-/// `states` (W2a2 brief item 2): a sample in an all dry or all ocean tile
-/// reads its uniform value, one in a stored tile reads the tile the caller
-/// supplied (an error if it did not).
+/// centers; surface bilinear weighted by fraction over the samples that
+/// are not ocean (0 when there are none); depth the same over those of
+/// them whose depth is known (0 when none is); class of the nearest of
+/// the four with a fraction above 0, else 0. On the grid of `states`
+/// (W2a2 brief item 2): a sample in an all dry or all ocean tile reads its
+/// uniform value, one in a stored tile reads the tile the caller supplied
+/// (an error if it did not). At a place in a coarse tile (the tile of
+/// `level` holding the nearest sample; W3a brief item 2) on a level below
+/// [`FINE_LEVELS`], the result is that of level [`FINE_LEVELS`] there.
 pub fn sample<S: FineSource + ?Sized>(
     level: u8,
     lat: f64,
@@ -523,12 +548,16 @@ pub fn sample<S: FineSource + ?Sized>(
     states: &StateMap,
 ) -> Result<FineSample, TileError> {
     let p = states.grid().position(level, lat, lon);
+    if level < FINE_LEVELS && state_at(states, level, p.y, p.x) == TileState::Coarse {
+        return sample(FINE_LEVELS, lat, lon, tiles, states);
+    }
     let (fy, fx) = (p.y.floor(), p.x.floor());
     let (ty, tx) = (p.y - fy, p.x - fx);
     let (r0, c0) = (fy as i64, fx as i64);
     let wy = [1.0 - ty, ty];
     let wx = [1.0 - tx, tx];
-    let (mut fraction, mut den, mut surf, mut depth) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut fraction, mut den, mut surf) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut dden, mut depth) = (0.0f64, 0.0f64);
     let mut nearest: Option<(f64, u8)> = None;
     for (i, &y) in wy.iter().enumerate() {
         for (j, &x) in wx.iter().enumerate() {
@@ -540,7 +569,10 @@ pub fn sample<S: FineSource + ?Sized>(
                 let wf = w * f;
                 den += wf;
                 surf += wf * f64::from(s.surface);
-                depth += wf * f64::from(s.depth);
+                if s.depth != 0 {
+                    dden += wf;
+                    depth += wf * f64::from(s.depth);
+                }
             }
             if s.fraction > 0 {
                 let (dy, dx) = (1.0 - y, 1.0 - x);
@@ -551,10 +583,15 @@ pub fn sample<S: FineSource + ?Sized>(
             }
         }
     }
-    let (surface, depth) = if den > 0.0 {
-        (surf / den * SURFACE_STEP, depth / den * DEPTH_STEP)
+    let surface = if den > 0.0 {
+        surf / den * SURFACE_STEP
     } else {
-        (0.0, 0.0)
+        0.0
+    };
+    let depth = if dden > 0.0 {
+        depth / dden * DEPTH_STEP
+    } else {
+        0.0
     };
     Ok(FineSample {
         fraction,
@@ -569,6 +606,8 @@ pub fn sample<S: FineSource + ?Sized>(
 /// of `states`: the ids of the stored fine tiles, ascending and unique. A
 /// tile that is all dry or all ocean is read from the map, so it is not
 /// listed; the map itself is not a source tile and is not listed either.
+/// Where the box meets a coarse tile, the level [`FINE_LEVELS`] tiles of
+/// the box are listed instead of it, each once.
 pub fn tiles_for_region(
     states: &StateMap,
     level: u8,
@@ -577,14 +616,24 @@ pub fn tiles_for_region(
     lon_min: f64,
     lon_max: f64,
 ) -> Vec<u64> {
-    let mut ids: Vec<u64> = states
-        .grid()
-        .tiles_for_region(0, level, lat_min, lat_max, lon_min, lon_max)
-        .into_iter()
-        .map(|id| FineKey::from_grid_key(TileKey::from_id(id)))
-        .filter(|&k| states.state_of(k) == TileState::Stored)
-        .map(|k| k.id())
-        .collect();
+    let grid = states.grid();
+    let mut coarse = false;
+    let mut ids: Vec<u64> = Vec::new();
+    for id in grid.tiles_for_region(0, level, lat_min, lat_max, lon_min, lon_max) {
+        let k = FineKey::from_grid_key(TileKey::from_id(id));
+        match states.state_of(k) {
+            TileState::Stored => ids.push(k.id()),
+            TileState::Coarse => coarse = true,
+            TileState::Dry | TileState::Ocean => {}
+        }
+    }
+    if coarse && level < FINE_LEVELS {
+        ids.extend(
+            grid.tiles_for_region(0, FINE_LEVELS, lat_min, lat_max, lon_min, lon_max)
+                .into_iter()
+                .map(|id| FineKey::from_grid_key(TileKey::from_id(id)).id()),
+        );
+    }
     ids.sort_unstable();
     ids.dedup();
     ids
@@ -783,7 +832,7 @@ mod tests {
             let (lat, lon) = at(r + 0.3, c0 + 398.0 + 0.1 * f64::from(k));
             let s = sample(0, lat, lon, &tiles, &p).unwrap();
             assert!((s.surface - 312.5).abs() < 1e-9, "{k}: {s:?}");
-            assert!((s.depth - 2.0).abs() < 1e-9);
+            assert!((s.depth - 4.0).abs() < 1e-9);
             assert_eq!(s.class, class::LAKE);
         }
         // Halfway between the last wet and the first dry sample.
@@ -823,7 +872,7 @@ mod tests {
         assert!((s.fraction - 0.5).abs() < 1e-9, "{s:?}");
         assert_eq!(s.class, class::LAKE);
         assert!((s.surface - 312.5).abs() < 1e-9);
-        assert!((s.depth - 2.0).abs() < 1e-9);
+        assert!((s.depth - 4.0).abs() < 1e-9);
         // A quarter of the way: a quarter wet.
         let (lat, lon) = at(r, 700.0 * 960.0 - 0.75);
         let s = sample(0, lat, lon, &tiles, &m).unwrap();
@@ -877,5 +926,140 @@ mod tests {
         let mut t = FineTile::filled(key, Stored::OCEAN);
         t.depth[7] = 1;
         assert_eq!(t.state(), TileState::Stored);
+    }
+
+    #[test]
+    fn depth_holds_ice_and_weighs_only_known_depths() {
+        // 4800 m round trips in version 2 (version 1 saturated at 3276 m).
+        let key = FineKey {
+            level: 0,
+            row: 300,
+            col: 700,
+        };
+        let d = (4800.0 / DEPTH_STEP).round() as u16;
+        assert_eq!(d, 48_000);
+        let t = FineTile::filled(
+            key,
+            Stored {
+                class: class::LAND_ICE,
+                fraction: 255,
+                surface: 2_000_000,
+                depth: d,
+            },
+        );
+        let back = FineTile::decode(&t.encode()).unwrap();
+        assert!((f64::from(back.depth[5]) * DEPTH_STEP - 4800.0).abs() < 1e-9);
+        let mut raw = t.raw_bytes();
+        raw[4] = 1;
+        let old = zstd::bulk::compress(&raw, ZSTD_LEVEL).unwrap();
+        assert_eq!(FineTile::decode(&old), Err(TileError::BadVersion(1)));
+        // Halfway between a known depth of 4 m and an unknown one: 4 m,
+        // not 2 m.
+        let (mut tiles, m, _) = shore();
+        let lake = tiles.get_mut(&key.id()).unwrap();
+        for i in 0..960 {
+            lake.depth[i * 960 + 101] = 0;
+        }
+        let r = 300.0 * 960.0 + 100.0;
+        let (lat, lon) = at(r, 700.0 * 960.0 + 100.5);
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
+        assert!((s.depth - 4.0).abs() < 1e-9, "{s:?}");
+        let (lat, lon) = at(r, 700.0 * 960.0 + 101.0);
+        let s = sample(0, lat, lon, &tiles, &m).unwrap();
+        assert_eq!(s.depth, 0.0);
+    }
+
+    /// The shore of [`shore`] beside a coarse place: every level 0 tile of
+    /// the level 4 tile (19, 44) (level 0 rows 304 to 319, columns 704 to
+    /// 719) is coarse, and that level 4 tile is supplied: land ice whose
+    /// top rises eastward, 4800 m thick.
+    fn shore_and_ice() -> (std::collections::BTreeMap<u64, FineTile>, StateMap, FineKey) {
+        let (mut tiles, _, _) = shore();
+        let (rows, cols) = (GRID.tile_rows(0), GRID.tile_cols(0));
+        let mut states = vec![TileState::Dry; rows as usize * cols as usize];
+        states[300 * cols as usize + 700] = TileState::Stored;
+        states[300 * cols as usize + 701] = TileState::Ocean;
+        for r in 304..320 {
+            for c in 704..720 {
+                states[r * cols as usize + c] = TileState::Coarse;
+            }
+        }
+        let m = StateMap::new(rows, cols, states).unwrap();
+        let ice = FineKey {
+            level: 4,
+            row: 19,
+            col: 44,
+        };
+        let samples: Vec<Stored> = (0..FINE_TILE_SAMPLES)
+            .map(|i| Stored {
+                class: class::LAND_ICE,
+                fraction: 255,
+                surface: 1_000_000 + 7 * (i % 960) as i32 + 3 * (i / 960) as i32,
+                depth: 48_000 - (i % 960) as u16,
+            })
+            .collect();
+        let t = FineTile::from_samples(ice, &samples);
+        tiles.insert(t.id(), t);
+        (tiles, m, ice)
+    }
+
+    #[test]
+    fn coarse_places_read_level_4() {
+        let (tiles, m, ice) = shore_and_ice();
+        assert_eq!(m.state(0, 310, 710), TileState::Coarse);
+        assert_eq!(m.state(3, 38, 88), TileState::Coarse);
+        for (r, c) in [(310.3, 710.2), (305.0, 705.9), (318.7, 717.25)] {
+            let (lat, lon) = at(r * 960.0, c * 960.0);
+            let want = sample(4, lat, lon, &tiles, &m).unwrap();
+            assert_eq!(want.class, class::LAND_ICE);
+            assert!(want.depth > 4700.0);
+            for level in 0..4 {
+                assert_eq!(sample(level, lat, lon, &tiles, &m).unwrap(), want);
+            }
+            // Without the level 4 tile: an error.
+            let mut without = tiles.clone();
+            without.remove(&ice.id());
+            assert_eq!(
+                sample(0, lat, lon, &without, &m),
+                Err(TileError::Missing(ice.id()))
+            );
+        }
+        // A stored place is read as before.
+        let (lat, lon) = at(300.0 * 960.0 + 100.0, 700.0 * 960.0 + 50.0);
+        assert_eq!(sample(0, lat, lon, &tiles, &m).unwrap().class, class::LAKE);
+    }
+
+    #[test]
+    fn region_lists_level_4_for_coarse_places() {
+        let (_, m, ice) = shore_and_ice();
+        let d = 1e-6;
+        // Inside the coarse place: only the level 4 tile, on every level
+        // below 4.
+        let (lat, lon) = at(310.0 * 960.0, 710.0 * 960.0);
+        for level in 0..4 {
+            let ids = tiles_for_region(&m, level, lat - d, lat + d, lon - d, lon + d);
+            assert_eq!(ids, vec![ice.id()], "{level}");
+        }
+        // Over the stored tile and the coarse place: both, each once,
+        // ascending.
+        let (la0, lo0) = at(300.0 * 960.0 + 5.0, 700.0 * 960.0 + 5.0);
+        let (la1, lo1) = at(306.0 * 960.0, 706.0 * 960.0);
+        let ids = tiles_for_region(&m, 0, la1, la0, lo0, lo1);
+        assert!(ids.contains(&ice.id()));
+        assert!(ids.contains(
+            &FineKey {
+                level: 0,
+                row: 300,
+                col: 700
+            }
+            .id()
+        ));
+        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+        assert!(ids
+            .iter()
+            .all(|&id| m.state_of(FineKey::from_id(id).unwrap()) == TileState::Stored));
+        // Over neither: nothing.
+        let (lat, lon) = at(200.0 * 960.0, 200.0 * 960.0);
+        assert!(tiles_for_region(&m, 0, lat - d, lat + d, lon - d, lon + d).is_empty());
     }
 }
