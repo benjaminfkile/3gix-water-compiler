@@ -202,7 +202,7 @@ Published by NOAA and NSIDC (G02202 version 6, monthly), https://doi.org/10.7265
 
 `waves FILE OUT` (`water_tiler::waves`) cuts kinds 16 to 27, the mean waves of each month of the year, for the `waves` module.
 
-The data: ERA5 hourly wave fields (significant height of combined wind waves and swell, mean wave period, mean wave direction) from the public copy of ERA5, sampled for five years, 2016 to 2020, six days a month, every hour, and reduced in session to twelve mean months in one NetCDF4 file. It is a reanalysis, a model run against observations, not a measurement. The file:
+The data: ERA5 hourly wave fields (significant height of combined wind waves and swell, mean wave period, mean wave direction) from the public copy of ERA5, sampled for five years, 2016 to 2020, six days a month, every hour, and reduced to twelve mean months in one NetCDF4 file by `scripts/waves-reduce.py RAW_DIR OUT_FILE` (Python with numpy and netCDF4; `RAW_DIR` holds one file a variable and day, `<variable>.<YYYYMMDD>.nc`). It is a reanalysis, a model run against observations, not a measurement. The file:
 
 | | |
 |---|---|
