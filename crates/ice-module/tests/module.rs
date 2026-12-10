@@ -23,7 +23,8 @@ use gx_core::validate::LayerKind;
 use gx_core::validate_for_kind;
 use ice_module::conformance::{files, VECTORS};
 use ice_module::sheet::{
-    IceLevels, SeaIce, DENSITY, EXTINCTION, FREEBOARD, HALF_YEARLY, SEA_ICE_EXTINCTION, YEARLY,
+    sea_ice_extinction, IceLevels, SeaIce, DENSITY, EXTINCTION, FREEBOARD, FULL_COVER,
+    FULL_COVER_TRANSMITTANCE, HALF_YEARLY, YEARLY,
 };
 use ice_module::{compile, sources};
 use water_module::cli::{key_at, radians};
@@ -149,20 +150,26 @@ fn land_ice_is_solid_with_its_top_and_no_rhythms() {
     assert!((f64::from(land) / EXTINCTION - 1.0).abs() < 0.04, "{land}");
 }
 
-/// Sea ice's sheet is only its freeboard, so its extinction is that much
-/// stronger: light crossing it is dimmed as by the whole ice.
+/// Sea ice lets through a tenth of the light at full cover and more where
+/// it covers less: its extinction is `ln 10` over its sheet's thickness at
+/// full cover, by hemisphere.
 #[test]
-fn sea_ice_dims_as_the_whole_ice() {
+fn sea_ice_shows_the_water_by_its_cover() {
     let k = "s-4-0-8-122-111";
     let t = decode(k, &both(k).0).unwrap();
     assert!(t.presence.iter().all(|&p| p == 255));
-    let sea = sheet::extinction(t.clarity[0][0]);
-    assert!(t.clarity.iter().all(|&c| c == t.clarity[0]));
-    assert!(
-        (f64::from(sea) / SEA_ICE_EXTINCTION - 1.0).abs() < 0.04,
-        "{sea}"
-    );
-    assert!((SEA_ICE_EXTINCTION * FREEBOARD - EXTINCTION).abs() < 1e-12);
+    let (lat, _) = lat_lon(&surface(k), 32, 32);
+    let want = sea_ice_extinction(lat);
+    let got = sheet::extinction(t.clarity[32 + 65 * 32][0]);
+    assert!((f64::from(got) / want - 1.0).abs() < 0.04, "{got} {want}");
+    for (n, h) in FULL_COVER.iter().enumerate() {
+        let lat = if n == 0 { 0.5 } else { -0.5 };
+        let through = (-sea_ice_extinction(lat) * FREEBOARD * h).exp();
+        assert!((through - FULL_COVER_TRANSMITTANCE).abs() < 1e-12);
+        // Half the amount of full cover: about a third of the light.
+        let half = (-sea_ice_extinction(lat) * FREEBOARD * h * 0.5).exp();
+        assert!((half - 0.1f64.sqrt()).abs() < 1e-12);
+    }
 }
 
 #[test]
@@ -285,6 +292,64 @@ fn sea_ice_comes_and_goes_with_the_year() {
         let (a, b) = tops_at(&i, &w, t);
         assert!(a > b, "{t}: {a} {b}");
     }
+}
+
+/// Over the sea the ice's top is one surface whether or not a vertex has
+/// ice: the mean sea surface plus the freeboard share of the mean amount,
+/// so beside sea ice it lies at the water's top less what the amount is
+/// below 0, never off it by what the sea surface differs between two
+/// places.
+#[test]
+fn beside_sea_ice_the_top_stays_at_the_sea() {
+    let mut seen = 0;
+    for x in 40..140u32 {
+        for y in [111u32, 237] {
+            let k = format!("s-4-0-8-{x}-{y}");
+            let (ice, water) = both(&k);
+            let (Some(i), Some(w)) = (decode(&k, &ice), decode(&k, &water)) else {
+                continue;
+            };
+            let none = i.presence.iter().filter(|&&p| p == 0).count();
+            if none == 0 || !w.presence.iter().all(|&p| p == 255) {
+                continue;
+            }
+            seen += 1;
+            let s = surface(&k);
+            let ids = sources(&fixture::frame(), states::compiled(), &ChunkKey::Surface(s));
+            let tiles = fixture::tiles(&ids);
+            let src = Sources::decode(
+                states::compiled(),
+                tiles.iter().map(|(i, b)| (*i, b.as_slice())),
+            )
+            .unwrap();
+            let (own, _) = IceLevels::of(&src.grids, &s);
+            for j in 0..65i64 {
+                for n in 0..65i64 {
+                    let v = (n + 65 * j) as usize;
+                    if i.presence[v] != 0 {
+                        continue;
+                    }
+                    let (lat, lon) = lat_lon(&s, n, j);
+                    let mean = water_tiles::bilinear(
+                        &src.grids.coarse,
+                        &water_tiles::coarse::SEA_ICE,
+                        own.ice,
+                        lat,
+                        lon,
+                        water_tiles::coarse::sea_ice::MEAN,
+                        &src.coarse,
+                    )
+                    .unwrap();
+                    let d = f64::from(i.top(n, j)) - f64::from(w.top(n, j));
+                    assert!(
+                        (d - FREEBOARD * mean).abs() < 1e-3,
+                        "{k} ({n}, {j}): {d} {mean}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "a tile at sea with and without sea ice");
 }
 
 #[test]

@@ -437,11 +437,11 @@ The layer goes after `water` in the build's layer order, which is the order of t
 | presence, sea ice | `round(255 f)` where the fine sample is ocean, coarse kind 5 is valid (bilinear valid at least one half), and the fitted amount `g` is above 0 at some time of the year: `mean + sqrt(a1^2 + b1^2) + sqrt(a2^2 + b2^2) > 0` | measured concentration |
 | top, land and floating ice | the fine sample's `surface`, the top of the ice in the fine tiles (below, the ice sheets and the glaciers) | measured |
 | top, sea ice | the mean sea surface (coarse kind 2, as the water module's top there) plus `F` times `mean`, `F = 0.1` the freeboard share | thickness estimated |
-| top, elsewhere | the top of the nearest present vertex (presence decides) | |
+| top, elsewhere | at sea without ice, the same rule as sea ice (the mean sea surface plus `F` times `mean`, which lies at or under the water's top), so the top is one surface over the sea at every level; anywhere else the top of the nearest present vertex (presence decides) | |
 | rhythms | the water module's 16 rates. Floating ice: the tide's terms at the vertex (coarse kind 3), as the water module computes them at sea: the shelf rises and falls with the sea under it. Sea ice: the tide's terms plus `F (a1, b1)` on `SA` and `F (a2, b2)` on `SSA`, the rates the sea ice terms were fitted with (`water_tiles::coarse::sea_ice`). Land ice: none. A stored vertex with no ice takes the terms of the nearest one with floating or sea ice; a tile with neither has no rhythms | tide measured, sea ice thickness estimated |
 | state, density, refractive index | solid, 917 kg/m^3, 1.31 | constants |
-| albedo | land and floating ice 0.80, 0.82, 0.84 (snow on ice); sea ice 0.55, 0.60, 0.62 (bands long to short) | estimates |
-| clarity | land and floating ice: an extinction of 20 per meter in every band (snow and bubbly ice hide what is below within centimeters). Sea ice: 200 per meter, 20 over the freeboard share `F`: its sheet is only the part of the ice above the water's top, a tenth of its thickness, so light crossing the sheet is dimmed as by the whole ice | estimate |
+| albedo | land and floating ice 0.80, 0.82, 0.84 (snow on ice); sea ice 0.75, 0.78, 0.80, ice under snow (bands long to short) | estimates |
+| clarity | land and floating ice: an extinction of 20 per meter in every band (snow and bubbly ice hide what is below within centimeters). Sea ice: `ln 10 / (F H)` per meter, `H` the tiler's thickness at full cover (11.5 per meter in the north, 23 in the south), so a tenth of the light crosses the sheet at full cover and more where the ice covers less of the sea, down to none at its edge: open pack shows the water through it as floes with water between them do from far off, close pack is white | estimate |
 | roughness | 0.6 | estimate |
 | radiating temperature | 260 K | estimate |
 

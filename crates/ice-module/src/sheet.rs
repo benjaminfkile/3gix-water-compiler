@@ -20,8 +20,10 @@
 //!   0 the top falls below the water's top and the sheet has no matter
 //!   there (`matter-format.md` 13.1): the ice comes and goes with the year
 //!   in one tile.
-//! - Anywhere else nothing is present; the top continues the nearest
-//!   present vertex's.
+//! - Anywhere else nothing is present. At sea the top is still the sea
+//!   ice's (the mean sea surface plus [`FREEBOARD`] times the mean amount,
+//!   at or under the water's top), so the top is one surface over the sea
+//!   at every level; elsewhere it continues the nearest present vertex's.
 //! - A stored rhythm vertex where nothing is present takes the terms of
 //!   the nearest one that carries them (floating ice or sea ice), or none
 //!   when no stored vertex of the grid does.
@@ -29,9 +31,9 @@
 //!   [`ROUGHNESS`], [`EXTINCTION`], [`TEMPERATURE`]), estimates until
 //!   measured ones are cut. A vertex where nothing is present takes the
 //!   material of its nearest present vertex. Sea ice takes
-//!   [`SEA_ICE_EXTINCTION`]: its sheet is only the part above the water
-//!   ([`FREEBOARD`] of the ice), so the extinction is that much stronger
-//!   and light crossing the sheet is dimmed as by the whole ice.
+//!   [`sea_ice_extinction`]: what its sheet lets through follows how much
+//!   of the sea the ice covers, so open pack shows the water through it
+//!   and close pack is white.
 //!
 //! Every step uses `+`, `-`, `*`, `/`, `sqrt`, `floor`, and the core
 //! library's deterministic math, in a fixed order.
@@ -68,9 +70,11 @@ pub const FREEBOARD: f64 = 0.1;
 /// wavelength first: snow on ice. An estimate, not measured.
 pub const ICE_ALBEDO: [f64; 3] = [0.80, 0.82, 0.84];
 
-/// Albedo of sea ice in the three bands, longest wavelength first. An
-/// estimate, not measured.
-pub const SEA_ICE_ALBEDO: [f64; 3] = [0.55, 0.60, 0.62];
+/// Albedo of sea ice in the three bands, longest wavelength first: ice
+/// under snow. An estimate, not measured. What shows at a place is this
+/// and the water under it, by how much of the sea the ice covers there
+/// ([`sea_ice_extinction`]).
+pub const SEA_ICE_ALBEDO: [f64; 3] = [0.75, 0.78, 0.80];
 
 /// Roughness of every ice. An estimate.
 pub const ROUGHNESS: f64 = 0.6;
@@ -79,11 +83,31 @@ pub const ROUGHNESS: f64 = 0.6;
 /// below within centimeters. An estimate.
 pub const EXTINCTION: f64 = 20.0;
 
-/// Extinction of sea ice in every band, per meter of its sheet:
-/// [`EXTINCTION`] over [`FREEBOARD`]. The sheet holds only the part of the
-/// ice above the water's top, a share [`FREEBOARD`] of its thickness, so
-/// light crossing the sheet is dimmed as by the whole thickness.
-pub const SEA_ICE_EXTINCTION: f64 = EXTINCTION / FREEBOARD;
+/// The thickness the tiler's estimate gives sea ice at full cover, meters,
+/// north and south of the equator (`water_tiler::sea_ice`, `H`): the
+/// signed amount of coarse kind 5 is `H (C - 0.15) / 0.85` for a share `C`
+/// of the sea covered.
+pub const FULL_COVER: [f64; 2] = [2.0, 1.0];
+
+/// The share of the light that crosses sea ice at full cover.
+pub const FULL_COVER_TRANSMITTANCE: f64 = 0.1;
+
+/// Extinction of sea ice in every band, per meter of its sheet, at
+/// latitude `lat` (radians; the north's from the equator up).
+///
+/// Sea ice is drawn as one sheet whose thickness is [`FREEBOARD`] times
+/// the signed amount, so it is thin where the ice covers little of the sea
+/// and `FREEBOARD H` thick at full cover. Real pack ice of a given cover is
+/// floes with open water between them: seen from far off, the more of the
+/// sea is covered, the less of the water shows. The extinction makes the
+/// sheet do the same: [`FULL_COVER_TRANSMITTANCE`] of the light crosses it
+/// at full cover, `-ln(0.1) / (FREEBOARD H)` per meter, and more where the
+/// cover is less, down to none at the ice's edge. An estimate of how pack
+/// ice looks from far off, not a measurement of ice.
+pub fn sea_ice_extinction(lat: f64) -> f64 {
+    let h = FULL_COVER[usize::from(lat < 0.0)];
+    core::f64::consts::LN_10 / (FREEBOARD * h)
+}
 
 /// Radiating temperature, kelvin. An estimate.
 pub const TEMPERATURE: f32 = 260.0;
@@ -249,6 +273,53 @@ fn own_top(src: &Sources, s: &Samples, levels: &IceLevels, k: usize) -> Result<f
     Ok(sea + FREEBOARD * mean)
 }
 
+/// The top at every vertex of `s`, and the nearest present vertex of each
+/// (`None` when none is present): a present vertex has [`own_top`]; a
+/// vertex at sea without ice has the sea ice's own rule there too, the mean
+/// sea surface plus [`FREEBOARD`] times the mean amount, which lies at or
+/// under the water's top; any other continues the nearest present
+/// vertex's. So the top is one surface over the sea at every level,
+/// whether or not a vertex has ice: a tile drawn between its own top and
+/// its parent's stays on the right side of the water (continued from the
+/// nearest ice instead, it lay as far off the water as the mean sea
+/// surface differs between the two places, and the ice dipped under the
+/// water in spots).
+fn tops(
+    src: &Sources,
+    s: &Samples,
+    levels: &IceLevels,
+) -> Result<(Vec<f32>, Option<Vec<usize>>), TileError> {
+    let (mut top, near) = s.fill(|k| own_top(src, s, levels, k))?;
+    if near.is_some() {
+        for (k, t) in top.iter_mut().enumerate() {
+            let f = &s.fine[k];
+            if s.presence[k] == 0 && f.class == class::OCEAN && f.fraction > 0.0 {
+                *t = sea_top(src, s, levels, k)? as f32;
+            }
+        }
+    }
+    Ok((top, near))
+}
+
+/// The sea ice's top at vertex `k` whether or not it has ice: the mean
+/// sea surface (coarse kind 2) plus [`FREEBOARD`] times the mean amount
+/// (coarse kind 5, bilinear, 0 where the kind has no sample).
+fn sea_top(src: &Sources, s: &Samples, levels: &IceLevels, k: usize) -> Result<f64, TileError> {
+    let (lat, lon) = s.places[k];
+    let c = &src.grids.coarse;
+    let sea = bilinear(c, &SEA_SURFACE, levels.water.sea, lat, lon, 0, &src.coarse)?;
+    let mean = bilinear(
+        c,
+        &SEA_ICE,
+        levels.ice,
+        lat,
+        lon,
+        channel::MEAN,
+        &src.coarse,
+    )?;
+    Ok(sea + FREEBOARD * mean)
+}
+
 /// The rhythm terms of the stored vertices of `s` (`grid` is `(side,
 /// offset, stride)`): carried by floating ice and sea ice, none on land
 /// ice ([`stored_terms`]).
@@ -303,13 +374,14 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
     if s.presence.iter().all(|&p| p == 0) {
         return Ok(None);
     }
-    let (top, near) = s.fill(|k| own_top(src, &s, &own, k))?;
+    let (top, near) = tops(src, &s, &own)?;
     let near = near.expect("a present vertex");
     let p = samples(src, key, (PARENT_TOP_SIDE, -2, 2), &par)?;
-    let (parent_top, _) = p.fill(|k| own_top(src, &p, &par, k))?;
+    let (parent_top, _) = tops(src, &p, &par)?;
 
     let codes = ClarityCodes::new();
-    let (land_clarity, sea_clarity) = (codes.code(EXTINCTION), codes.code(SEA_ICE_EXTINCTION));
+    let land_clarity = codes.code(EXTINCTION);
+    debug_assert!((FULL_COVER_TRANSMITTANCE - 0.1).abs() < 1e-12, "ln 10");
     let (land, sea) = (ICE_ALBEDO.map(albedo16), SEA_ICE_ALBEDO.map(albedo16));
     let (mut albedo, mut presence, mut clarity) = (Vec::new(), Vec::new(), Vec::new());
     for j in 0..TILE_VERTICES {
@@ -317,7 +389,7 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
             let k = (j + 1) * TOP_SIDE + i + 1;
             presence.push(s.presence[k]);
             let (a, c) = if s.fine[near[k]].class == class::OCEAN {
-                (sea, sea_clarity)
+                (sea, codes.code(sea_ice_extinction(s.places[near[k]].0)))
             } else {
                 (land, land_clarity)
             };

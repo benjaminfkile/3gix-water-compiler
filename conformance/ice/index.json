@@ -17,21 +17,21 @@
     "03-floating-front": {
       "key": "s-4-0-12-2801-2459",
       "origin_utc_ms": 0,
-      "sha256": "1ed3ba54e1570ecf589a8670f69ab5242946ec4df09b9d863ef7f8b4994aee86",
+      "sha256": "24b1fcf37de0bb147cb5e2a0ace50c487d670c9ed5b95872eae2af08a9017aea",
       "sources": ["0x0202000013000032", "0x030400000400000c", "0x0505000002000006", "0x800000013c000320", "0x800000013d000320", "0x800100009e000190"],
       "why": "the front of floating ice on the sea: the ice's top with the tide's terms"
     },
     "04-winter-sea-ice": {
       "key": "s-4-0-8-61-237",
       "origin_utc_ms": 0,
-      "sha256": "bdc837f456a630cf5f9fc73092c587f3f9dd0bef4477067631a0c3c05511cf37",
+      "sha256": "6216fcecb3eb617dac0ab0a6990530cd2cb9555dae2b3ca62de7d007509c4511",
       "sources": ["0x020200000d000026", "0x0304000003000009", "0x0505000001000004", "0x800400000d000026", "0x8005000006000013"],
       "why": "open sea with ice in winter only: the yearly terms on SA and SSA"
     },
     "05-all-year-sea-ice": {
       "key": "s-4-0-8-122-111",
       "origin_utc_ms": 0,
-      "sha256": "33d428caf6dca07bfbed3be8e94b6a6d874e667dab09e0a12756e4db8ea91ebe",
+      "sha256": "818dc27e354f3e9357d81004f9c2acc21ec1a8a3ad71f4e16ba3736255faa6b8",
       "sources": ["0x020200001800002c", "0x030400000600000b", "0x0505000003000005", "0x800400001800002c", "0x800500000c000016"],
       "why": "open sea with ice all year"
     },
