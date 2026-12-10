@@ -33,6 +33,15 @@
 //! manifest holds the twelve months' kinds (16 to 27); a request reads the
 //! kind `16 + (span_index mod 12)`.
 //!
+//! # No waves under sea ice
+//!
+//! Where the ice module puts sea ice at some moment of the month, the
+//! agitation height is 0 ([`agitation::calm`]): the ice module's sea ice
+//! is a thin solid sheet on the water's top, and a top moving under it
+//! would show through it. The sea ice comes from coarse kind 5 of the same
+//! manifest, read only outside the sea ice limits the ice module compiles
+//! in.
+//!
 //! # What it answers
 //!
 //! (`client-compute.md` section 2.2, `matter-format.md` section 12.5): a
@@ -104,15 +113,17 @@ pub fn dry(key: &SurfaceKey) -> bool {
 
 /// The tiles `key` reads in `frame` in span `span_index`, on the coarse
 /// grid `grid` (the module's is [`GRID`]): for a surface key of the frame
-/// the month's tiles its vertices need ([`agitation::sources`]), nothing
-/// for every other key and for a key over dry places only ([`dry`]).
+/// the month's tiles its vertices need and, outside the compiled sea ice
+/// limits ([`ice_module::limits`]), those of the sea ice
+/// ([`agitation::sources`]); nothing for every other key and for a key
+/// over dry places only ([`dry`]).
 pub fn sources(grid: &Grid, frame: &Frame, span_index: u64, key: &ChunkKey) -> Vec<u64> {
     match key {
         ChunkKey::Surface(s) if s.frame_id == frame.frame_id => {
             if dry(s) {
                 return Vec::new();
             }
-            agitation::sources(grid, span_index, s)
+            agitation::sources(grid, ice_module::limits::compiled(), span_index, s)
         }
         _ => Vec::new(),
     }
@@ -165,7 +176,8 @@ pub fn compile_plain<'a>(
                 return Ok(overlay::encode_empty(s));
             }
             let tiles = agitation::decode(tiles)?;
-            match agitation::tile(grid, span_index, s, &tiles).map_err(|e| e.to_string())? {
+            let limits = ice_module::limits::compiled();
+            match agitation::tile(grid, limits, span_index, s, &tiles).map_err(|e| e.to_string())? {
                 Some(t) => Ok(overlay::encode(&t, Compression::Zstd)),
                 None => Ok(overlay::encode_empty(s)),
             }

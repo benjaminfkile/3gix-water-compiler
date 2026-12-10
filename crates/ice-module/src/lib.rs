@@ -56,7 +56,9 @@ use gx_core::matter::{self, Compression, Section};
 use gx_core::module_io::InputEntry;
 use gx_core::registry::{self, Registry};
 use gx_core::units::Meters;
-use gx_module_guest::{gx_module_v2, FramesSlot, Input, ModuleV2, Request, Tiles};
+#[cfg(feature = "module")]
+use gx_module_guest::gx_module_v2;
+use gx_module_guest::{FramesSlot, Input, ModuleV2, Request, Tiles};
 use water_module::ends;
 use water_module::sheet::{region, Grids, Sources};
 use water_module::states;
@@ -201,4 +203,5 @@ impl ModuleV2 for IceModule {
     }
 }
 
+#[cfg(feature = "module")]
 gx_module_v2!(IceModule);

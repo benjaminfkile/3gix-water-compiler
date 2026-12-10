@@ -28,7 +28,10 @@
 //! - Material: constants ([`ICE_ALBEDO`], [`SEA_ICE_ALBEDO`],
 //!   [`ROUGHNESS`], [`EXTINCTION`], [`TEMPERATURE`]), estimates until
 //!   measured ones are cut. A vertex where nothing is present takes the
-//!   material of its nearest present vertex.
+//!   material of its nearest present vertex. Sea ice takes
+//!   [`SEA_ICE_EXTINCTION`]: its sheet is only the part above the water
+//!   ([`FREEBOARD`] of the ice), so the extinction is that much stronger
+//!   and light crossing the sheet is dimmed as by the whole ice.
 //!
 //! Every step uses `+`, `-`, `*`, `/`, `sqrt`, `floor`, and the core
 //! library's deterministic math, in a fixed order.
@@ -75,6 +78,12 @@ pub const ROUGHNESS: f64 = 0.6;
 /// Extinction in every band, per meter: snow and bubbly ice hide what is
 /// below within centimeters. An estimate.
 pub const EXTINCTION: f64 = 20.0;
+
+/// Extinction of sea ice in every band, per meter of its sheet:
+/// [`EXTINCTION`] over [`FREEBOARD`]. The sheet holds only the part of the
+/// ice above the water's top, a share [`FREEBOARD`] of its thickness, so
+/// light crossing the sheet is dimmed as by the whole thickness.
+pub const SEA_ICE_EXTINCTION: f64 = EXTINCTION / FREEBOARD;
 
 /// Radiating temperature, kelvin. An estimate.
 pub const TEMPERATURE: f32 = 260.0;
@@ -299,18 +308,21 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
     let p = samples(src, key, (PARENT_TOP_SIDE, -2, 2), &par)?;
     let (parent_top, _) = p.fill(|k| own_top(src, &p, &par, k))?;
 
-    let clarity_code = ClarityCodes::new().code(EXTINCTION);
+    let codes = ClarityCodes::new();
+    let (land_clarity, sea_clarity) = (codes.code(EXTINCTION), codes.code(SEA_ICE_EXTINCTION));
     let (land, sea) = (ICE_ALBEDO.map(albedo16), SEA_ICE_ALBEDO.map(albedo16));
-    let (mut albedo, mut presence) = (Vec::new(), Vec::new());
+    let (mut albedo, mut presence, mut clarity) = (Vec::new(), Vec::new(), Vec::new());
     for j in 0..TILE_VERTICES {
         for i in 0..TILE_VERTICES {
             let k = (j + 1) * TOP_SIDE + i + 1;
             presence.push(s.presence[k]);
-            albedo.push(if s.fine[near[k]].class == class::OCEAN {
-                sea
+            let (a, c) = if s.fine[near[k]].class == class::OCEAN {
+                (sea, sea_clarity)
             } else {
-                land
-            });
+                (land, land_clarity)
+            };
+            albedo.push(a);
+            clarity.push([c; 3]);
         }
     }
     let mut parent_presence = Vec::with_capacity(PARENT_VERTICES * PARENT_VERTICES);
@@ -336,6 +348,7 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
         (Vec::new(), Vec::new(), Vec::new())
     };
     let n = TILE_VERTICES * TILE_VERTICES;
+    debug_assert_eq!(clarity.len(), n);
     Ok(Some(SheetTile {
         key: *key,
         state: State::Solid,
@@ -347,7 +360,7 @@ pub fn tile(key: &SurfaceKey, src: &Sources) -> Result<Option<SheetTile>, TileEr
         presence,
         parent_presence,
         albedo,
-        clarity: vec![[clarity_code; 3]; n],
+        clarity,
         roughness: vec![byte(ROUGHNESS); n],
         temperature: vec![TEMPERATURE; n],
         rhythm_terms: terms,

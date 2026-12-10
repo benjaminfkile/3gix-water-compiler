@@ -17,22 +17,44 @@ use gx_core::overlay::{self, Overlay, OverlayTile, TILE_VERTICES};
 use gx_core::validate::LayerKind;
 use gx_core::validate_for_kind;
 use surface_geo::vertex::{east_north, lat_lon, normal};
-use water_tiles::coarse::{Kind, TileKey, VALID};
+use water_tiles::coarse::{sea_ice, Kind, TileKey, SEA_ICE, VALID};
 use water_tiles::grid::TILE_SAMPLES;
 use water_tiles::Tile;
-use waves_module::agitation::{height_code, length_code, month, wave_length};
+use waves_module::agitation::{self, height_code, length_code, month, wave_length};
 use waves_module::conformance::{files, VECTORS};
 use waves_module::{compile, dry, fixture, sources, GRID};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/waves");
 
 /// Encoded tiles for `ids`, every sample of a month's kind holding
-/// `f(month)`: significant height, period, east, north.
+/// `f(month)`: significant height, period, east, north. The tiles of the
+/// sea ice kind hold no valid sample: no sea ice anywhere.
 fn constant_tiles(ids: &[u64], f: impl Fn(usize) -> [f64; 4]) -> Vec<(u64, Vec<u8>)> {
+    with_ice(ids, f, None)
+}
+
+/// [`constant_tiles`] with every sample of the sea ice kind holding the
+/// yearly terms `ice` (mean, a1, b1, a2, b2), valid; not valid for `None`.
+fn with_ice(
+    ids: &[u64],
+    f: impl Fn(usize) -> [f64; 4],
+    ice: Option<[f64; 5]>,
+) -> Vec<(u64, Vec<u8>)> {
     ids.iter()
         .map(|&id| {
             let key = TileKey::from_id(id);
             let kind = Kind::from_id(key.kind).unwrap();
+            if key.kind == SEA_ICE.id {
+                let mut values = vec![0; kind.channels.len() * TILE_SAMPLES];
+                if let Some(terms) = ice {
+                    for (ch, x) in terms.iter().enumerate() {
+                        let raw = kind.channels[ch].from_si(*x);
+                        values[ch * TILE_SAMPLES..(ch + 1) * TILE_SAMPLES].fill(raw);
+                    }
+                    values[sea_ice::VALID * TILE_SAMPLES..].fill(VALID);
+                }
+                return (id, Tile::from_values(key, &values).unwrap().encode());
+            }
             let v = f(usize::from(key.kind - 16));
             let mut values = vec![VALID; 5 * TILE_SAMPLES];
             for (ch, x) in v.iter().enumerate() {
@@ -85,9 +107,14 @@ fn the_month_is_the_span_index_mod_12() {
     for m in 0..12u64 {
         let ids = sources(&GRID, &frame, m, &ChunkKey::Surface(key));
         assert!(!ids.is_empty());
+        // The month's kind, and the sea ice where the key may hold any.
         for &id in &ids {
-            assert_eq!(TileKey::from_id(id).kind, 16 + m as u8);
+            let kind = TileKey::from_id(id).kind;
+            assert!(kind == 16 + m as u8 || kind == SEA_ICE.id, "{kind}");
         }
+        assert!(ids
+            .iter()
+            .any(|&id| TileKey::from_id(id).kind == 16 + m as u8));
         all.extend(ids);
     }
     let all: Vec<u64> = all.into_iter().collect();
@@ -108,6 +135,53 @@ fn the_month_is_the_span_index_mod_12() {
     }
     assert_eq!(month(0), month(12));
     assert_eq!(month(25), 1);
+}
+
+/// No waves under sea ice: where the sea ice kind puts ice at some moment
+/// of the month, the height is 0 and everything else as without ice; a
+/// key between the sea ice limits reads no sea ice.
+#[test]
+fn the_sea_is_still_under_sea_ice() {
+    let limits = ice_module::limits::compiled();
+    let frame = fixture::frame();
+    // A sea key that may hold ice by the compiled limits.
+    let key = (0..32)
+        .flat_map(|x| (0..32).map(move |y| SurfaceKey::new(4, 0, 5, x, y).unwrap()))
+        .find(|k| !dry(k) && agitation::may_hold_ice(limits, k))
+        .expect("a sea key outside the sea ice limits");
+    let waves = |_: usize| [2.0, 8.0, 0.6, 0.8];
+    let (h, l) = (height_code(2.0 / 4.0), length_code(wave_length(8.0)));
+    let heights = |span: u64, ice: Option<[f64; 5]>| {
+        let ids = sources(&GRID, &frame, span, &ChunkKey::Surface(key));
+        assert!(ids
+            .iter()
+            .any(|&id| TileKey::from_id(id).kind == SEA_ICE.id));
+        let t = tile(run(&key, span, &with_ice(&ids, waves, ice)));
+        let a = t.agitation.unwrap();
+        assert!(t.coverage.iter().all(|&c| c == 255));
+        assert!(a.length.iter().all(|&x| x == l));
+        a.height
+    };
+    // No valid sea ice, or an amount below 0 all year: the waves.
+    assert!(heights(0, None).iter().all(|&x| x == h));
+    assert!(heights(0, Some([-1.0, 0.5, 0.0, 0.0, 0.0]))
+        .iter()
+        .all(|&x| x == h));
+    // Ice all year: still, every month.
+    for span in 0..12 {
+        assert!(heights(span, Some([1.0, 0.0, 0.0, 0.0, 0.0]))
+            .iter()
+            .all(|&x| x == 0));
+    }
+    // Ice about the turn of the year only (-0.2 + cos(w1 t)): still in
+    // January and in March, whose first days still have ice; waves in
+    // June.
+    let winter = Some([-0.2, 1.0, 0.0, 0.0, 0.0]);
+    assert!(heights(0, winter).iter().all(|&x| x == 0));
+    assert!(heights(2, winter).iter().all(|&x| x == 0));
+    assert!(heights(5, winter).iter().all(|&x| x == h));
+    assert!(heights(12 * 50 + 5, winter).iter().all(|&x| x == h));
+    assert!(heights(12 * 50, winter).iter().all(|&x| x == 0));
 }
 
 /// Checks that every vertex's direction lies along the top and points the

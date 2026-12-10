@@ -19,6 +19,14 @@
 //!   ([`direction`]). Where the sample is not valid, every agitation value
 //!   is 0. Albedo, roughness, and every parent value are 0: stored, not
 //!   composited (AGITATION_ONLY).
+//! - No waves under sea ice ([`calm`]): where the ice module puts sea ice
+//!   at some moment of the span's month (coarse kind 5 valid there and
+//!   its fitted amount above 0 at one of [`ICE_MOMENTS`] evenly spaced
+//!   moments from the month's start to its end), the agitation height is
+//!   0 and the rest as elsewhere, so the top under the ice lies still.
+//!   Kind 5 is read on the level the ice module reads it for the tile's
+//!   presence, and only for a key whose box does not lie wholly between
+//!   the sea ice limits ([`ice_module::limits`]).
 //! - A key with no valid vertex has no tile: the module answers the empty
 //!   overlay tile.
 //!
@@ -29,6 +37,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use gx_core::detmath;
 use gx_core::key::SurfaceKey;
 use gx_core::overlay::{
     agitation_height, agitation_length, AgitationChannels, OverlayTile, PARENT_COUNT,
@@ -36,9 +45,10 @@ use gx_core::overlay::{
 };
 use gx_core::surface::TILE_QUADS;
 use surface_geo::vertex::{bounds_of, east_north, lat_lon, spacing};
-use water_tiles::coarse::{waves, Kind, VALID, WAVES};
+use water_tiles::coarse::{sea_ice, waves, Kind, SEA_ICE, VALID, WAVES};
 use water_tiles::sample::value_at;
-use water_tiles::{level_for, tiles_for_region, Grid, Tile, TileError};
+use water_tiles::sea_ice_limits::SeaIceLimits;
+use water_tiles::{bilinear, level_for, tiles_for_region, Grid, Tile, TileError};
 
 /// Standard gravity, meters per second squared: the `g` of the deep water
 /// wave length.
@@ -68,11 +78,80 @@ pub fn region(key: &SurfaceKey) -> (f64, f64, f64, f64) {
     bounds_of(key, 0, TILE_QUADS as i64)
 }
 
-/// The tiles of the month's kind the vertices of `key` read, ascending.
-pub fn sources(grid: &Grid, span_index: u64, key: &SurfaceKey) -> Vec<u64> {
+/// The length of a span, seconds: a twelfth of a mean year (the layer's
+/// `spanSeconds`).
+pub const SPAN_SECONDS: f64 = 2_629_746.0;
+
+/// Moments of a span the sea ice is looked at, the first at its start and
+/// the last at its end ([`calm`]).
+pub const ICE_MOMENTS: u32 = 9;
+
+/// Whether the vertices of `key` may lie under sea ice by `limits`: its
+/// box ([`region`]) does not lie wholly between them.
+pub fn may_hold_ice(limits: &SeaIceLimits, key: &SurfaceKey) -> bool {
+    let (la0, la1, _, _) = region(key);
+    !limits.holds(la0, la1)
+}
+
+/// The level of coarse kind 5 the vertices of a tile of `key`'s level
+/// read: the ice module's for the tile's presence.
+pub fn ice_level(grid: &Grid, key: &SurfaceKey) -> u8 {
+    level_for(grid, &SEA_ICE, spacing(key.level))
+}
+
+/// The tiles the vertices of `key` read, ascending: those of the month's
+/// kind, and those of coarse kind 5 when the key may lie under sea ice by
+/// `limits` ([`may_hold_ice`]).
+pub fn sources(grid: &Grid, limits: &SeaIceLimits, span_index: u64, key: &SurfaceKey) -> Vec<u64> {
     let k = kind(span_index);
     let (la0, la1, lo0, lo1) = region(key);
-    tiles_for_region(grid, k, level(grid, k, key), la0, la1, lo0, lo1)
+    let mut ids = tiles_for_region(grid, k, level(grid, k, key), la0, la1, lo0, lo1);
+    if may_hold_ice(limits, key) {
+        let lv = ice_level(grid, key);
+        ids.extend(tiles_for_region(grid, &SEA_ICE, lv, la0, la1, lo0, lo1));
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    ids
+}
+
+/// Whether the sea at latitude `lat` and longitude `lon` (radians) lies
+/// under sea ice at some moment of span `span_index`, by coarse kind 5 on
+/// `level` (module documentation): the kind is valid there (the bilinear
+/// valid value at least one half, the ice module's rule) and its fitted
+/// amount `mean + a1 cos(w1 t) + b1 sin(w1 t) + a2 cos(w2 t) + b2 sin(w2
+/// t)`, `t` Unix seconds, is above 0 at one of the [`ICE_MOMENTS`]
+/// moments.
+pub fn calm(
+    grid: &Grid,
+    level: u8,
+    lat: f64,
+    lon: f64,
+    span_index: u64,
+    tiles: &BTreeMap<u64, Tile>,
+) -> Result<bool, TileError> {
+    let g = |ch| bilinear(grid, &SEA_ICE, level, lat, lon, ch, tiles);
+    if g(sea_ice::VALID)? < 0.5 {
+        return Ok(false);
+    }
+    let (mean, a1, b1) = (g(sea_ice::MEAN)?, g(sea_ice::A1)?, g(sea_ice::B1)?);
+    let (a2, b2) = (g(sea_ice::A2)?, g(sea_ice::B2)?);
+    let w1 = sea_ice::radians_per_second(sea_ice::W1_DEGREES_PER_HOUR);
+    let w2 = sea_ice::radians_per_second(sea_ice::W2_DEGREES_PER_HOUR);
+    let start = span_index as f64 * SPAN_SECONDS;
+    for n in 0..ICE_MOMENTS {
+        let t = start + SPAN_SECONDS * f64::from(n) / f64::from(ICE_MOMENTS - 1);
+        let (x1, x2) = (w1 * t, w2 * t);
+        let amount = mean
+            + a1 * detmath::cos(x1)
+            + b1 * detmath::sin(x1)
+            + a2 * detmath::cos(x2)
+            + b2 * detmath::sin(x2);
+        if amount > 0.0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Decodes the tiles passed to `gx_compile`, by id.
@@ -199,16 +278,19 @@ pub fn direction(key: &SurfaceKey, i: i64, j: i64, east: f64, north: f64) -> [i8
 }
 
 /// The overlay tile of `key` in span `span_index` from the month's
-/// `tiles` on `grid`, or `None` when no vertex has a value (module
+/// `tiles` on `grid` and, where the key may lie under sea ice by `limits`,
+/// those of coarse kind 5, or `None` when no vertex has a value (module
 /// documentation).
 pub fn tile(
     grid: &Grid,
+    limits: &SeaIceLimits,
     span_index: u64,
     key: &SurfaceKey,
     tiles: &BTreeMap<u64, Tile>,
 ) -> Result<Option<OverlayTile>, TileError> {
     let k = kind(span_index);
     let lv = level(grid, k, key);
+    let ice = may_hold_ice(limits, key).then(|| ice_level(grid, key));
     let mut coverage = vec![0u8; VERTEX_COUNT];
     let mut height = vec![0u8; VERTEX_COUNT];
     let mut length = vec![0u8; VERTEX_COUNT];
@@ -224,7 +306,11 @@ pub fn tile(
             let n = j * TILE_VERTICES + i;
             any = true;
             coverage[n] = 255;
-            height[n] = height_code(swh / 4.0);
+            let still = match ice {
+                Some(level) => calm(grid, level, lat, lon, span_index, tiles)?,
+                None => false,
+            };
+            height[n] = if still { 0 } else { height_code(swh / 4.0) };
             length[n] = length_code(wave_length(period));
             dir[n] = direction(key, ii, jj, east, north);
         }

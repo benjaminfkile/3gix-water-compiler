@@ -87,7 +87,7 @@ fn plain(k: &SurfaceKey) -> Vec<u8> {
     let ids = if dry(k) {
         Vec::new()
     } else {
-        agitation::sources(&GRID, SPAN, k)
+        agitation::sources(&GRID, ice_module::limits::compiled(), SPAN, k)
     };
     let tiles = fixture::tiles(&ids);
     compile_plain(

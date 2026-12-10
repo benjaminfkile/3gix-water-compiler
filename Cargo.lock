@@ -865,6 +865,7 @@ version = "0.1.0"
 dependencies = [
  "gx-core",
  "gx-module-guest",
+ "ice-module",
  "surface-geo",
  "water-module",
  "water-tiles",

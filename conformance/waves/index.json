@@ -5,8 +5,8 @@
       "origin_utc_ms": 0,
       "span_index": 0,
       "span_seconds": 2629746,
-      "sha256": "cad6d69f6004497226bd406b430a7016a7dd7c5ded72d7fce8ac5d4f5f9d6c27",
-      "sources": ["0x1006000001000002"],
+      "sha256": "6e3bd5fec7a590d8851b6a0f468fa8eff1b342cf79f8d1b40252e865fef757b2",
+      "sources": ["0x0505000002000004", "0x0505000002000005", "0x1006000001000002"],
       "why": "open sea in January (span 0)"
     },
     "02-sea-august": {
@@ -14,8 +14,8 @@
       "origin_utc_ms": 0,
       "span_index": 667,
       "span_seconds": 2629746,
-      "sha256": "e9d98c3dc0ace919d0b8729b248411884b1a1d69b691a77a8c677a9d60eccdfc",
-      "sources": ["0x1706000001000002"],
+      "sha256": "a592f9603ec45ad4cf7cfd390ebca97e5619e18a3c741edd485fd1fe35da0779",
+      "sources": ["0x0505000002000004", "0x0505000002000005", "0x1706000001000002"],
       "why": "the same key in August (span 667, 667 mod 12 = 7)"
     },
     "03-coast": {
@@ -23,8 +23,8 @@
       "origin_utc_ms": 0,
       "span_index": 3,
       "span_seconds": 2629746,
-      "sha256": "da2d83bc6440fec464ccea81f8194edea4f0ab7e62d6cb24a5a4b8ab2bd8d651",
-      "sources": ["0x1306000000000003", "0x1306000001000003"],
+      "sha256": "acaadc69f8ffc39aa0bb02b4e15df1db2f79a212c288a0b39fb399497aa51bc5",
+      "sources": ["0x0505000001000006", "0x0505000002000006", "0x1306000000000003", "0x1306000001000003"],
       "why": "a coast: covered over the sea only"
     },
     "04-land": {
@@ -78,7 +78,7 @@
       "span_index": 5,
       "span_seconds": 2629746,
       "sha256": "0f38425f6854a76ed5647a7892c06fbd78fe925974ce2959afce49a224b98016",
-      "sources": ["0x1506000001000000"],
+      "sources": ["0x0505000003000001", "0x1506000001000000"],
       "why": "no sea under the tile but sea within its widened box: the empty overlay tile without ENDS"
     }
   }

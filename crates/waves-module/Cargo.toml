@@ -24,5 +24,8 @@ surface-geo = { path = "../surface-geo" }
 # The ENDS rule and the compiled state map shared with the water module,
 # without its exports.
 water-module = { path = "../water-module", default-features = false }
+# The sea ice limits the ice module compiles in, without its exports: no
+# waves under sea ice.
+ice-module = { path = "../ice-module", default-features = false }
 
 

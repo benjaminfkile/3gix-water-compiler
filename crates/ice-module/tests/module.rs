@@ -22,7 +22,9 @@ use gx_core::sheet::{self, rhythm_at, rhythm_grid, rhythm_phases, Sheet, SheetTi
 use gx_core::validate::LayerKind;
 use gx_core::validate_for_kind;
 use ice_module::conformance::{files, VECTORS};
-use ice_module::sheet::{IceLevels, SeaIce, DENSITY, FREEBOARD, HALF_YEARLY, YEARLY};
+use ice_module::sheet::{
+    IceLevels, SeaIce, DENSITY, EXTINCTION, FREEBOARD, HALF_YEARLY, SEA_ICE_EXTINCTION, YEARLY,
+};
 use ice_module::{compile, sources};
 use water_module::cli::{key_at, radians};
 use water_module::fixture::{self, FRAME_ID};
@@ -141,6 +143,26 @@ fn land_ice_is_solid_with_its_top_and_no_rhythms() {
     let n = t.presence.iter().filter(|&&p| p > 0).count();
     assert!(n > 0 && n < t.presence.len(), "{n}");
     assert!(t.top.iter().all(|&h| h > 299.0));
+    // Land ice has the extinction of ice in every band.
+    let land = sheet::extinction(t.clarity[0][0]);
+    assert!(t.clarity.iter().all(|&c| c == t.clarity[0]));
+    assert!((f64::from(land) / EXTINCTION - 1.0).abs() < 0.04, "{land}");
+}
+
+/// Sea ice's sheet is only its freeboard, so its extinction is that much
+/// stronger: light crossing it is dimmed as by the whole ice.
+#[test]
+fn sea_ice_dims_as_the_whole_ice() {
+    let k = "s-4-0-8-122-111";
+    let t = decode(k, &both(k).0).unwrap();
+    assert!(t.presence.iter().all(|&p| p == 255));
+    let sea = sheet::extinction(t.clarity[0][0]);
+    assert!(t.clarity.iter().all(|&c| c == t.clarity[0]));
+    assert!(
+        (f64::from(sea) / SEA_ICE_EXTINCTION - 1.0).abs() < 0.04,
+        "{sea}"
+    );
+    assert!((SEA_ICE_EXTINCTION * FREEBOARD - EXTINCTION).abs() < 1e-12);
 }
 
 #[test]
