@@ -21,6 +21,7 @@
 #                 module's frame for this data)
 #   GX_WATER_LAYER  the id of the water layer the waves layer targets
 #                 (default water)
+#   GX_ICE_LAYER  the id the ice layer is put under (default water-ice)
 #
 # The layer config (client-compute.md section 2.2): a sheet layer
 # attached to frame GX_FRAME_ID, not exclusive and not an overlay (a sheet
@@ -41,11 +42,16 @@
 #
 # The ice layer's config: a sheet layer as the water layer's (attached to
 # the same frame, not exclusive, not an overlay, usesOrigin false,
-# spanSeconds 0, the same one input, max depth 21), put after the water
-# layer in the space's layer order so floating ice and sea ice lie on the
-# water (matter-format.md section 13.1). Its source manifest holds the fine
-# tiles and the coarse kinds 2, 3, and 5. The layer order is the space's;
-# put the water layer first.
+# spanSeconds 0, the same one input, max depth 21). Its source manifest
+# holds the fine tiles and the coarse kinds 2, 3, and 5.
+#
+# The ice layer's id: a build's layers are ordered by id (the hub sorts
+# them by the bytes of the id), and sheets are stacked in that order
+# (matter-format.md section 13.1). Floating ice and sea ice lie on the
+# water, so the ice layer's id must sort after the water layer's: it is
+# put as `water-ice`, not `ice`, which sorts before `water` and would put
+# the water on top of the ice. The script refuses an id that does not sort
+# after the water layer's.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -80,6 +86,19 @@ case "$frame" in
     ""|*[!0-9]*) echo "GX_FRAME_ID must be a frame id (digits)" >&2; exit 2 ;;
 esac
 
+# The id the layer is put under: the ice layer's sorts after the water
+# layer's (above).
+id=$layer
+if [ "$layer" = ice ]; then
+    id=${GX_ICE_LAYER:-water-ice}
+    water=${GX_WATER_LAYER:-water}
+    first=$(printf '%s\n%s\n' "$id" "$water" | LC_ALL=C sort | head -n 1)
+    if [ "$id" = "$water" ] || [ "$first" != "$water" ]; then
+        echo "the ice layer's id '$id' must sort after the water layer's '$water'" >&2
+        exit 2
+    fi
+fi
+
 sh scripts/build-module.sh
 wasm=target/module/$layer.wasm
 hash=$(sha256sum "$wasm" | cut -d ' ' -f 1)
@@ -105,11 +124,11 @@ else
         "$hash" "$manifest" "$frame" "$target" "$frame" "$frame")
 fi
 
-echo "== PUT /space/{id}/layer/$layer"
+echo "== PUT /space/{id}/layer/$id"
 echo "$config"
 curl -sS --fail-with-body -X PUT \
     -H "X-API-Key: $GX_API_KEY" \
     -H "Content-Type: application/json" \
     --data-binary "$config" \
-    "$GX_HUB_URL/space/$GX_SPACE_ID/layer/$layer"
+    "$GX_HUB_URL/space/$GX_SPACE_ID/layer/$id"
 echo

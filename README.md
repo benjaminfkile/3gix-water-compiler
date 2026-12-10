@@ -11,8 +11,10 @@ The compiler will build three layers on the frame the terrain layer fills, after
 | Layer | Kind | What it emits | `spanSeconds` |
 |---|---|---|---|
 | `water` | sheet, fluid | top: the mean water surface above the ellipsoid; presence: the water mask; clarity and albedo of the water; rhythms: tides at sea, yearly level on rivers and lakes | 0 |
-| `ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
+| `water-ice` | sheet, solid | top: the ice surface; presence: glaciers, ice sheets, ice shelves, sea ice; rhythm: the yearly growth and melt of sea ice | 0 |
 | `waves` | overlay, `target` `water`, AGITATION_ONLY | agitation height, length, and direction of the sea state | one mean month, 2,629,746 s |
+
+The ice layer's id is `water-ice`, not `ice`: a build's layers are ordered by id (the hub sorts them by the bytes of the id) and sheets are stacked in that order, so the ice layer's id has to sort after `water` for the ice to lie on the water. As `ice` it sorted first: the ice sheet then filled the sea from its floor to the ice's top and the water lay on it as a film (the first cut, 2026-12-09, was published that way; seen and corrected 2026-12-10).
 
 The `water` module exists for the sea (height, tides, colour), the sea under floating ice, and water on land at its mean level with constant material (below, the water module), the `waves` module for the mean waves of each month (below, the waves module), and the `ice` module for land ice, floating ice, and sea ice (below, the ice module); streams and the yearly level come later. Beside it are the coarse tile format, its pyramid builder, the readers that cut the five coarse datasets into it, and the fine tiles of water on land cut from Copernicus GLO-30, with lake and river depth from GLOBathy where it has a value (the module does not read depth yet).
 
@@ -419,7 +421,7 @@ waves-module conformance DIR
 
 ## The ice module
 
-`crates/ice-module` builds `target/module/ice.wasm` (`sh scripts/build-module.sh`): a module of ABI v2 with no imports for the sheet layer `ice`, a solid sheet stacked after the water layer (`matter-format.md` section 13.1: what lies below a sheet is the highest of the base surface and the earlier sheets, so floating ice and sea ice lie on the water). `sh scripts/publish.sh ice MANIFEST_SHA256` uploads it and puts layer `ice` with the water layer's config:
+`crates/ice-module` builds `target/module/ice.wasm` (`sh scripts/build-module.sh`): a module of ABI v2 with no imports for the sheet layer `water-ice` (the ice layer), a solid sheet stacked after the water layer (`matter-format.md` section 13.1: what lies below a sheet is the highest of the base surface and the earlier sheets, so floating ice and sea ice lie on the water). `sh scripts/publish.sh ice MANIFEST_SHA256` uploads it and puts layer `water-ice` (`GX_ICE_LAYER` names another id; the script refuses one that does not sort after the water layer's) with the water layer's config:
 
 ```json
 {"module": "<hash>", "sourceManifest": "<manifest>", "attachment": [4], "sheet": true,
@@ -427,7 +429,7 @@ waves-module conformance DIR
  "inputs": [{"layer": "system", "frames": [4]}]}
 ```
 
-The layer goes after `water` in the space's layer order (put the water layer first). Its manifest holds the fine tiles and the coarse kinds 2, 3, and 5. It compiles in the water module's state map (`crates/water-module/data/fine-state.3gwm`), so the two modules are built for the same cut. The keys it answers, its frame, and its failures are the water module's. The vertices, the fine samples, the nearest fill, the parent values, the border ring, and the stored rhythm vertices are the water module's too (`water_module::sheet`), so the two sheets agree where they meet.
+The layer goes after `water` in the build's layer order, which is the order of the layer ids (above, layers). Its manifest holds the fine tiles and the coarse kinds 2, 3, and 5. It compiles in the water module's state map (`crates/water-module/data/fine-state.3gwm`), so the two modules are built for the same cut. The keys it answers, its frame, and its failures are the water module's. The vertices, the fine samples, the nearest fill, the parent values, the border ring, and the stored rhythm vertices are the water module's too (`water_module::sheet`), so the two sheets agree where they meet.
 
 | Value | Where it comes from | Measured or estimated |
 |---|---|---|
